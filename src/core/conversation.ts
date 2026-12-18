@@ -1,5 +1,5 @@
 import type {
-  AnalysisRequest, AnalysisResult, ApiErrorDetail, ChatMessage, ChatOptions, ChatResult, ClarificationSelection,
+  AnalysisRequest, AnalysisResult, ApiErrorDetail, ChatMessage, ChatOptions, ChatResponse, ChatResult, ClarificationSelection, NearbyResult,
 } from './types'
 import { safeErrorDetail } from './errors'
 
@@ -26,6 +26,8 @@ export interface Answer {
   analysis?: AnalysisResult
   error?: ApiErrorDetail
   usedRepresentativeRegion?: true
+  nearbyLocationWasSelected?: true
+  nearbyRefresh?: { result: NearbyResult; usedRepresentativeRegion?: true }
 }
 
 export interface Turn {
@@ -49,6 +51,15 @@ export function chatIsIncomplete(chat?: ChatResult) {
   return Boolean(chat && (chat.completion_status === 'incomplete' || chat.done_reason === 'repetition' || chat.done_reason === 'length'))
 }
 
+export function withoutPrivateChatFields(answer: Answer): Answer {
+  const chat: ChatResponse | undefined = answer.chat
+  if (!chat || !('repair_context_token' in chat || chat.diagnostics)) return answer
+  const savedChat = { ...chat }
+  delete savedChat.diagnostics
+  delete savedChat.repair_context_token
+  return { ...answer, chat: savedChat }
+}
+
 export function readConversations(key: string): Conversation[] {
   try {
     const value: Conversation[] = JSON.parse(localStorage.getItem(key) ?? '[]')
@@ -57,7 +68,8 @@ export function readConversations(key: string): Conversation[] {
       ...conversation,
       turns: conversation.turns.map(turn => ({
         ...turn,
-        answers: turn.answers.map(saved => {
+        answers: turn.answers.map(entry => {
+          const saved = withoutPrivateChatFields(entry)
           const answer = saved.error || saved.analysis?.error ? {
             ...saved,
             error: saved.error ? safeErrorDetail(saved.error) : undefined,
@@ -79,7 +91,7 @@ export function previousMessages(turns: Turn[]): ChatMessage[] {
     if (turn.request.mode !== 'chat') return []
     const user = turn.request.messages.at(-1)
     const answer = turn.answers.findLast(candidate => candidate.status === 'done' && !chatIsIncomplete(candidate.chat) && candidate.text.trim())
-    if (!user) return []
+    if (!user || (turn.request.selection && !answer)) return []
     if (!answer) return [user]
     return [user, { role: 'assistant', content: answer.text }]
   })

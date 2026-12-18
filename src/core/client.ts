@@ -1,8 +1,8 @@
 import { createClient } from '@supabase/supabase-js'
 import { redactSensitive, safeErrorDetail } from './errors'
 import type {
-  AnalysisRequest, AnalysisResult, ApiErrorDetail, ChatEvent, ChatMessage, ChatOptions, ChatResult, ChatSearchLocation,
-  ClarificationSelection, HomeChoice, NearbyResponse, Product, SearchImage, SearchKind, SearchResponse, SearchResult,
+  AnalysisRequest, AnalysisResult, ApiErrorDetail, ChatEvent, ChatMessage, ChatOptions, ChatResponse, ChatSearchLocation,
+  ClarificationSelection, HomeChoice, NearbyResponse, NearbyResult, ProductSearchResponse, SearchImage, SearchKind, SearchResponse, SearchResult,
   Source, UserContext,
 } from './types'
 
@@ -71,7 +71,7 @@ function invalidResponse() {
   return new CoreError('invalid_response')
 }
 
-function isChatResult(value: unknown): value is ChatResult {
+function isChatResponse(value: unknown): value is ChatResponse {
   return Boolean(value && typeof value === 'object' && 'answer' in value && typeof value.answer === 'string'
     && 'model' in value && typeof value.model === 'string'
     && 'sources' in value && Array.isArray(value.sources) && 'images' in value && Array.isArray(value.images)
@@ -148,17 +148,18 @@ export function createCoreClient(
 
     async chat(
       messages: ChatMessage[], options: ChatOptions, selection: ClarificationSelection | undefined,
+      context: { conversation_id: string; repair_context_token?: string },
       signal: AbortSignal, onDelta: (delta: string) => void, searchLocation?: ChatSearchLocation,
-    ): Promise<ChatResult> {
+    ): Promise<ChatResponse> {
       const response = await request('/chat', {
         method: 'POST', signal,
         headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
-        body: JSON.stringify({ messages, stream: true, ...options, clarification_answer: selection, ...searchLocation }),
+        body: JSON.stringify({ messages, stream: true, ...options, ...context, clarification_answer: selection, ...searchLocation }),
       })
       if (!response.ok) rejectResponse(response, await readJson(response), signal)
       if (response.headers.get('content-type')?.includes('application/json')) {
         const result = await readJson(response)
-        if (isChatResult(result)) return result
+        if (isChatResponse(result)) return result
         throw invalidResponse()
       }
       if (!response.body || !response.headers.get('content-type')?.includes('application/x-ndjson')) {
@@ -175,7 +176,7 @@ export function createCoreClient(
           throw invalidResponse()
         }
         if (event?.type === 'delta' && typeof event.content === 'string') onDelta(event.content)
-        else if (event?.type === 'done' && isChatResult(event)) return event
+        else if (event?.type === 'done' && isChatResponse(event)) return event
         else if (event?.type === 'error' && typeof event.error?.code === 'string') throw new CoreError(event.error.code)
         else throw invalidResponse()
       }
@@ -233,8 +234,12 @@ export function createCoreClient(
         case 'images':
           return { kind, response: await json<SearchResponse<SearchImage>>(`/search/images?${params}`, signal) }
         case 'products':
-          return { kind, response: await json<SearchResponse<Product>>(`/search/products?${params}`, signal) }
+          return { kind, response: await json<ProductSearchResponse>(`/search/products?${params}`, signal) }
       }
+    },
+
+    searchNearby(query: string, radius: number, location: ChatSearchLocation | undefined, signal: AbortSignal) {
+      return json<NearbyResult>('/search/nearby', signal, { query, radius_m: radius, ...location })
     },
 
     nearby(analysisId: string, homeId: string, signal: AbortSignal) {

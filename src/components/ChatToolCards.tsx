@@ -1,7 +1,8 @@
 import { ArrowUpRight, MapPin, Phone } from 'lucide-react'
-import type { ReactNode } from 'react'
-import { redactSensitive } from '../core/errors'
-import type { CalculationResult, ChatResult, NearbyResult, NewsResult, SearchStatus } from '../core/types'
+import { useState, type ReactNode } from 'react'
+import { redactSensitive, userErrorMessage } from '../core/errors'
+import type { ApiErrorDetail, CalculationResult, ChatResult, NearbyResult, NewsResult, SearchStatus } from '../core/types'
+import { hasMarkdownText } from './chatPresentation'
 import { NearbyMap } from './NearbyMap'
 import { WeatherCard } from './WeatherCard'
 import { SEARCH_STATUS, safeUrl, timeLabel } from './presentation'
@@ -35,17 +36,29 @@ const NEWS_EVIDENCE = {
   publisher_feed: '공식 RSS 요약', search_excerpt: '검색 발췌',
 }
 
-function NewsCards({ news, searchStatus, summaries, hasDisplayText }: {
-  news: NewsResult; searchStatus: SearchStatus; summaries?: ReadonlyMap<number, string>; hasDisplayText: boolean
+function NewsCards({ news, searchStatus, summaries, markdown }: {
+  news: NewsResult; searchStatus: SearchStatus; summaries?: ReadonlyMap<number, string>; markdown: string
 }) {
   const label = news.status === 'latest_available' ? '최근 확인 자료'
     : news.status === 'requested_date' ? news.requested_date ?? undefined : undefined
+  const searchedPeriod = news.searched_start_date && news.searched_end_date
+    && !hasMarkdownText(`${markdown}\n${news.notice ?? ''}`, `${news.searched_start_date}부터 ${news.searched_end_date}까지`)
+  const requestedPeriod = news.requested_start_date && news.requested_end_date
+  const hasNotice = Boolean(news.notice)
+  const legacy = news.results_limited === undefined
+  const showLegacyFallback = legacy && !markdown.trim()
   return <ToolSection title="뉴스" status={label}>
-    {!hasDisplayText && news.status === 'latest_available' && news.requested_date && <p className="section-note">
+    {searchedPeriod && <p className="section-note">실제 검색 기간 {news.searched_start_date} ~ {news.searched_end_date}</p>}
+    {news.period_expanded && <p className="section-note">
+      검색 범위 자동 확장{requestedPeriod && ` · 확장 전 기본 기간 ${news.requested_start_date} ~ ${news.requested_end_date}`}
+    </p>}
+    {news.notice && !hasMarkdownText(markdown, news.notice) && <p className="section-note">{redactSensitive(news.notice)}</p>}
+    {!hasNotice && showLegacyFallback && news.status === 'latest_available' && news.requested_date && <p className="section-note">
       {news.requested_date}의 기사를 확인하지 못해 게시 날짜가 확인된 최근 자료를 표시합니다.
     </p>}
-    {!hasDisplayText && news.articles.length === 0 && <SearchFailure status={searchStatus} fallback="발행 시점을 확인할 수 있는 뉴스가 없습니다." />}
-    {news.articles.length > 0 && searchStatus === 'partial' && <p className="section-note">일부 검색 결과를 불러오지 못했습니다.</p>}
+    {!hasNotice && (!legacy || showLegacyFallback) && news.articles.length === 0 && <SearchFailure status={searchStatus} fallback="발행 시점을 확인할 수 있는 뉴스가 없습니다." />}
+    {!hasNotice && news.articles.length > 0 && news.results_limited &&
+      <p className="section-note">검색 기간에 확인할 수 있는 관련 기사가 적었습니다.</p>}
     <div className="result-grid news-grid">
       {news.articles.map((article, index) => {
         const href = safeUrl(article.url)
@@ -81,6 +94,10 @@ const LOCATION: Record<NonNullable<NearbyResult['location_source']>, string> = {
   home: '등록한 집', current: '현재 위치', selected_region: '지정 지역', work_site: '작업 현장',
 }
 
+const RADIUS_SOURCE: Record<NonNullable<NearbyResult['radius_source']>, string> = {
+  request: '이 요청에서 지정', location: '선택한 위치 설정', account: '계정에 저장된 설정', default: '서버 기본값',
+}
+
 const NEARBY_ISSUE: Partial<Record<NearbyResult['status'], string>> = {
   partial: '일부 검색 결과를 불러오지 못했습니다.', no_results: '검색 반경 안에서 업체를 찾지 못했습니다.',
   unconfigured: '현재 주변 업체 검색을 이용할 수 없습니다.',
@@ -95,19 +112,47 @@ function phoneHref(phone: string) {
   return /^\+?\d+$/.test(number) ? `tel:${number}` : null
 }
 
-function NearbyCards({ nearby, onLocation, usedRepresentativeRegion }: {
-  nearby: NearbyResult; onLocation: () => void; usedRepresentativeRegion?: boolean
+export interface NearbyCardActions {
+  onExpand: (radius: number) => void
+  busy: boolean
+  expanding: boolean
+  error?: ApiErrorDetail
+}
+
+function RadiusForm({ current, actions }: { current: number; actions: NearbyCardActions }) {
+  const [radius, setRadius] = useState('')
+  return <form className="radius-form" onSubmit={event => {
+    event.preventDefault()
+    if (radius) actions.onExpand(Number(radius))
+  }}>
+    <label>넓힐 검색 반경 <select value={radius} onChange={event => setRadius(event.target.value)} disabled={actions.busy} required>
+      <option value="">반경 선택</option>
+      {[1000, 2000, 3000, 5000, 10_000, 15_000, 20_000].filter(value => value > current).map(value =>
+        <option key={value} value={value}>{value.toLocaleString('ko-KR')}m</option>)}
+    </select></label>
+    <button type="submit" className="button secondary" disabled={actions.busy || !radius}>넓힌 반경으로 검색</button>
+  </form>
+}
+
+function NearbyCards({ nearby, onLocation, usedRepresentativeRegion, markdown, actions }: {
+  nearby: NearbyResult; onLocation: () => void; usedRepresentativeRegion?: boolean; markdown: string; actions: NearbyCardActions
 }) {
   const needsLogin = nearby.errors.includes('auth_required')
   const scope = usedRepresentativeRegion ? '대표동네' : nearby.location_source ? LOCATION[nearby.location_source] : undefined
+  const radiusSource = nearby.radius_source && RADIUS_SOURCE[nearby.radius_source]
   const center = [nearby.location_source === 'selected_region' && nearby.area ? redactSensitive(nearby.area) : null,
-    nearby.radius_m != null ? `반경 ${nearby.radius_m.toLocaleString('ko-KR')}m` : null].filter(Boolean).join(' · ')
-  return <ToolSection title="주변 업체" status={scope}>
+    nearby.radius_m != null ? `${radiusSource ? '적용 반경' : '반경'} ${nearby.radius_m.toLocaleString('ko-KR')}m` : null,
+    radiusSource,
+    nearby.requested_radius_m != null && nearby.radius_m != null && nearby.requested_radius_m !== nearby.radius_m
+      ? `설정값 ${nearby.requested_radius_m.toLocaleString('ko-KR')}m` : null].filter(Boolean).join(' · ')
+  const title = nearby.kind === 'product_store' ? '구매 가능성이 있는 주변 판매점'
+    : nearby.kind === 'repair_service' ? '주변 수리업체' : '주변 업체'
+  const issue = nearby.status === 'location_required' && nearby.notice ? nearby.notice : needsLogin
+    ? '등록한 집 주변 업체를 찾으려면 로그인해 주세요.' : nearby.status === 'location_required' && nearby.location_source === 'home'
+      ? '선택한 집의 위치를 등록하거나 위치가 등록된 집을 선택해 주세요.' : NEARBY_ISSUE[nearby.status]
+  return <ToolSection title={title} status={scope}>
     {center && <p className="section-note">{center}</p>}
-    {NEARBY_ISSUE[nearby.status] && <p className="section-note">
-      {needsLogin ? '등록한 집 주변 업체를 찾으려면 로그인해 주세요.' : nearby.status === 'location_required' && nearby.location_source === 'home'
-        ? '선택한 집의 위치를 등록하거나 위치가 등록된 집을 선택해 주세요.' : NEARBY_ISSUE[nearby.status]}
-    </p>}
+    {issue && !hasMarkdownText(markdown, issue) && <p className="section-note">{redactSensitive(issue)}</p>}
     {nearby.status === 'location_required' && !needsLogin && <button type="button" className="text-button" onClick={onLocation}><MapPin size={15} />검색 위치 선택</button>}
     {nearby.places.length > 0 && <>
       <NearbyMap places={nearby.places} />
@@ -116,7 +161,7 @@ function NearbyCards({ nearby, onLocation, usedRepresentativeRegion }: {
           const link = safeUrl(place.place_url)
           const phone = place.phone && phoneHref(place.phone)
           return <article className="result-card source-card nearby-card" key={`${place.place_url ?? place.name}-${index}`}>
-            <div className="result-meta"><MapPin size={14} /><span>{place.category}</span></div>
+            <div className="result-meta"><MapPin size={14} /><span>{redactSensitive(place.store_type || place.category)}</span></div>
             <h4>{redactSensitive(place.name)}</h4>
             <p>{redactSensitive(place.address)}</p><small>직선거리 {place.distance_m.toLocaleString('ko-KR')}m</small>
             <div className="place-links">
@@ -126,8 +171,14 @@ function NearbyCards({ nearby, onLocation, usedRepresentativeRegion }: {
           </article>
         })}
       </div>
-      <p className="section-note">상품 재고와 영업 여부는 방문 전에 확인해 주세요.</p>
+      {!nearby.notice && <p className="section-note">{nearby.kind === 'product_store'
+        ? '방문 전 판매 여부와 재고를 확인해 주세요.' : '상품 재고와 영업 여부는 방문 전에 확인해 주세요.'}</p>}
     </>}
+    {nearby.notice && nearby.notice !== issue && !hasMarkdownText(markdown, nearby.notice) && <p className="section-note">{redactSensitive(nearby.notice)}</p>}
+    {nearby.radius_expansion_suggested && nearby.radius_m != null && nearby.radius_m < 20_000 &&
+      <RadiusForm key={nearby.radius_m} current={nearby.radius_m} actions={actions} />}
+    {actions.expanding && <p className="section-note" role="status">선택한 반경으로 주변 업체를 검색하고 있습니다…</p>}
+    {actions.error && <p className="section-note error-text" role="alert">{userErrorMessage(actions.error, 'nearby')}</p>}
   </ToolSection>
 }
 
@@ -145,19 +196,38 @@ const VALUE_LABELS: Record<string, [string, string?]> = {
   inclusive_days: ['시작일과 종료일 포함', '일'], elapsed_days: ['경과 일수', '일'], offset: ['이동 기간', 'unit'],
 }
 
-function CalculationCard({ calculation }: { calculation: CalculationResult }) {
+function CalculationCard({ calculation, markdown }: { calculation: CalculationResult; markdown: string }) {
   const values = calculation.values
+  const isMaterial = calculation.operation === 'material_quantity' && calculation.status === 'success'
+  const materialRows = Object.entries({
+    site: [values.coverage_unit === '㎡' ? '전체 시공 면적' : '전체 작업량', values.total, values.coverage_unit],
+    coverage: [values.coverage_unit === '㎡' && (values.piece_unit ?? values.unit) === '장' ? '장당 면적' : '자재 기준량',
+      values.coverage_per_piece, values.coverage_unit],
+    allowance: ['여유분', values.allowance_percent, '%'],
+    quantity: [values.allowance_percent == null ? '자재 수량'
+      : Number(values.allowance_percent) > 0 ? '여유분 포함 수량' : '여유분 제외 수량',
+    values.piece_quantity ?? values.quantity, values.piece_unit ?? values.unit],
+    pack: ['박스당 수량', values.pieces_per_box, values.piece_unit],
+    boxes: ['필요한 박스', values.box_quantity, '박스'],
+    coats: ['도장 횟수', values.coats, '회'],
+    required: ['필요 용량', values.required_litres, 'L'],
+    can: ['통당 용량', values.can_litres, 'L'],
+  }).flatMap(([key, [label, value, unit]]) => value == null ? [] : [[key, label, `${value}${unit ?? ''}`]])
+  if (isMaterial && materialRows.length > 0) return <li>
+    <dl className="material-values">{materialRows.map(([key, label, value]) => <div key={key}>
+      <dt>{label}</dt><dd>{redactSensitive(String(value))}</dd>
+    </div>)}</dl>
+  </li>
   const rows = Object.entries(values).flatMap(([key, value]) => {
     const field = VALUE_LABELS[key]
     if (!field) return []
     const [label, suffix] = field
-    if (key === 'total' && calculation.operation === 'material_quantity') return [[key, '전체 작업량', `${value}${values.coverage_unit ?? ''}`]]
     const unit = suffix === 'unit' || suffix === 'coverage_unit' ? values[suffix] : suffix
     return [[key, label, `${value}${unit ?? ''}`]]
   })
   return <li>
     {calculation.status !== 'success' && <strong>{calculation.status === 'limit_exceeded' ? '계산 한도 초과' : '입력 확인 필요'}</strong>}
-    <p>{redactSensitive(calculation.answer)}</p>
+    {!hasMarkdownText(markdown, calculation.answer) && <p>{redactSensitive(calculation.answer)}</p>}
     {calculation.status === 'success' && rows.length > 0 && <details className="calculation-values">
       <summary>계산 세부 값</summary>
       <dl>{rows.map(([key, label, value]) => <div key={key}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
@@ -165,21 +235,27 @@ function CalculationCard({ calculation }: { calculation: CalculationResult }) {
   </li>
 }
 
-export function ChatToolCards({ result, onLocation, usedRepresentativeRegion, newsSummaries }: {
+export function ChatToolCards({ result, onLocation, usedRepresentativeRegion, newsSummaries, markdown, nearby, nearbyActions, repairCard }: {
   result: ChatResult; onLocation: () => void; usedRepresentativeRegion?: boolean; newsSummaries?: ReadonlyMap<number, string>
+  markdown: string; nearby?: NearbyResult | null; nearbyActions: NearbyCardActions; repairCard: ReactNode
 }) {
-  const { news, weather, nearby, calculations = [] } = result.tools ?? {}
-  const hasDisplayText = typeof result.display_answer === 'string' && Boolean(result.display_answer.trim())
+  const { news, weather, section_order: order, calculations = [] } = result.tools ?? {}
+  const hasDisplayText = typeof result.display_answer === 'string' && Boolean(markdown.trim())
+  const nearbyCard = nearby && <NearbyCards nearby={nearby} onLocation={onLocation} markdown={markdown}
+    usedRepresentativeRegion={usedRepresentativeRegion} actions={nearbyActions} />
+  const repairFirst = order?.[0] === 'repair'
   return <>
-    {news ? <NewsCards news={news} searchStatus={result.search_status} summaries={newsSummaries} hasDisplayText={hasDisplayText} />
+    {news ? <NewsCards news={news} searchStatus={result.search_status} summaries={newsSummaries} markdown={markdown} />
       : !hasDisplayText && result.done_reason === 'freshness_unverified' && <SearchFailure status={result.search_status} />}
     {weather && <WeatherCard weather={weather} onLocation={onLocation}
       hasFailureText={hasDisplayText && result.done_reason === 'freshness_unverified'} />}
-    {nearby && <NearbyCards nearby={nearby} onLocation={onLocation} usedRepresentativeRegion={usedRepresentativeRegion} />}
+    {repairFirst && repairCard}
+    {nearbyCard}
     {result.display_answer === '' && result.done_reason === 'product_search' && result.products.length === 0 &&
       <ToolSection title="상품 검색"><p className="section-note">구매 후보를 확인하지 못했습니다. {SEARCH_STATUS[result.product_search_status]}.</p></ToolSection>}
     {calculations.length > 0 && <ToolSection title="계산 결과">
-      <ul className="calculation-list">{calculations.map((calculation, index) => <CalculationCard key={index} calculation={calculation} />)}</ul>
+      <ul className="calculation-list">{calculations.map((calculation, index) => <CalculationCard key={index} calculation={calculation} markdown={markdown} />)}</ul>
     </ToolSection>}
+    {!repairFirst && repairCard}
   </>
 }

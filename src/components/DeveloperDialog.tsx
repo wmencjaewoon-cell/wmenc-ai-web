@@ -3,13 +3,13 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Answer, Turn } from '../core/conversation'
 import { diagnosticCodes, diagnosticLabel, redactSensitive } from '../core/errors'
-import type { ApiErrorDetail, SearchStatus, ToolResults } from '../core/types'
+import type { ApiErrorDetail, ChatDiagnostics, Product, ProductSearchAttempt, SearchStatus, ToolResults } from '../core/types'
 import type { NearbyRun } from './NearbyDialog'
 import type { SearchRun } from './SearchView'
 import { AnswerMarkdown } from './AnswerMarkdown'
 import { ConnectionStatus, Dialog } from './Shell'
 import type { Connection } from './Shell'
-import { ANALYSIS_STATUS, DIFFICULTY, MANUAL, SEARCH_STATUS, answerText, seconds } from './presentation'
+import { ANALYSIS_STATUS, DIFFICULTY, MANUAL, SEARCH_STATUS, answerText, safeUrl, seconds, timeLabel, uniqueProductDetails } from './presentation'
 
 const RUN_STATUS: Record<Answer['status'], string> = {
   running: '진행 중', done: '완료', incomplete: '부분 응답', failed: '오류', cancelled: '사용자 중지',
@@ -35,6 +35,7 @@ function modelCall(answer: Answer) {
   }
   const chat = answer.chat
   if (!chat) return '확인 불가'
+  if (chat.diagnostics) return chat.diagnostics.model_calls > 0 ? '호출함' : '호출 없음'
   const runs = chat.tools?.runs ?? []
   const reason = chat.done_reason ?? ''
   if (runs.some(run => run.name === 'model' || run.name === 'repair_analysis') || MODEL_END.has(reason)) return '호출함'
@@ -60,13 +61,17 @@ function ErrorMetrics({ error }: { error: ApiErrorDetail }) {
 
 function Metrics({ answer }: { answer: Answer }) {
   const trace = answer.analysis?.diagnostics
+  const chatTrace = answer.chat?.diagnostics
   const status = answer.analysis?.status
   const repairCodes = answer.chat?.repair_result?.validation_failure_codes
   return <dl className="metrics">
     <Metric label="응답 상태">{status ? ANALYSIS_STATUS[status] : RUN_STATUS[answer.status]}</Metric>
     <Metric label="답변 모델 호출 여부">{modelCall(answer)}</Metric>
+    {chatTrace && <Metric label="답변 모델 호출 횟수">{chatTrace.model_calls}회</Metric>}
     <Metric label="모델 이름">{diagnosticLabel(trace?.model ?? answer.chat?.model) ?? '—'}</Metric>
     <Metric label={answer.analysis ? 'Core 소요 시간' : '브라우저 요청 시간'}>{seconds(answer.analysis?.elapsed_seconds ?? answer.elapsedSeconds)}</Metric>
+    {chatTrace && <Metric label="Core 처리 시간">{seconds(chatTrace.elapsed_ms / 1000)}</Metric>}
+    {chatTrace && <Metric label="모델 호출 소요 시간">{seconds(chatTrace.model_elapsed_ms / 1000)}</Metric>}
     <Metric label="입력 토큰">{trace?.input_tokens?.toLocaleString('ko-KR') ?? '—'}</Metric>
     <Metric label="출력 토큰">{trace?.output_tokens?.toLocaleString('ko-KR') ?? '—'}</Metric>
     <Metric label="진단 유형">{diagnosticLabel(trace?.diagnosis_type) ?? '—'}</Metric>
@@ -114,12 +119,12 @@ function SearchAudit({ rows }: { rows: SearchRow[] }) {
   </div>
 }
 
-function ToolAudit({ tools }: { tools: ToolResults }) {
-  const runs = tools.runs ?? []
+function ToolAudit({ tools, trace }: { tools?: ToolResults | null; trace?: ChatDiagnostics | null }) {
+  const runs = trace?.tools ?? tools?.runs ?? []
   const errors = [
-    { name: '날씨', codes: diagnosticCodes(tools.weather?.errors ?? []) },
-    { name: '주변 업체', codes: diagnosticCodes(tools.nearby?.errors ?? []) },
-    { name: '계산', codes: diagnosticCodes(tools.calculations?.map(entry => entry.error_code) ?? []) },
+    { name: '날씨', codes: diagnosticCodes(tools?.weather?.errors ?? []) },
+    { name: '주변 업체', codes: diagnosticCodes(tools?.nearby?.errors ?? []) },
+    { name: '계산', codes: diagnosticCodes(tools?.calculations?.map(entry => entry.error_code) ?? []) },
   ].filter(entry => entry.codes.length)
   if (!runs.length && !errors.length) return null
   return <section className="diagnostic-section">
@@ -140,6 +145,116 @@ function ToolAudit({ tools }: { tools: ToolResults }) {
   </section>
 }
 
+function EngineFailures({ failures }: { failures: ChatDiagnostics['engine_failures'] }) {
+  if (!failures.length) return null
+  return <section className="diagnostic-section">
+    <h3>검색 엔진 오류 상세</h3>
+    <div className="table-scroll"><table className="data-table">
+      <thead><tr><th>검색 엔진</th><th>오류 코드</th><th>HTTP 상태</th><th>일시 중지</th></tr></thead>
+      <tbody>{failures.map((failure, index) => <tr key={index}>
+        <td>{diagnosticLabel(failure.engine) ?? '—'}</td><td><Codes values={[failure.reason]} /></td>
+        <td>{failure.http_status != null && Number.isInteger(failure.http_status) && failure.http_status >= 100 && failure.http_status <= 599 ? failure.http_status : '—'}</td>
+        <td>{failure.suspended ? '예' : '아니요'}</td>
+      </tr>)}</tbody>
+    </table></div>
+  </section>
+}
+
+function productCount(value?: number | null) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value.toLocaleString('ko-KR') : '—'
+}
+
+function countEntries(counts?: Record<string, number>) {
+  return Object.entries(counts ?? {}).flatMap(([key, count]) => {
+    const label = diagnosticLabel(key)
+    return label && Number.isInteger(count) && count >= 0 ? [{ label, count: productCount(count) }] : []
+  })
+}
+
+function ProductAudit({ attempts = [], metadataChecks, imageChecks }: {
+  attempts?: ProductSearchAttempt[]; metadataChecks?: Record<string, number>; imageChecks?: Record<string, number>
+}) {
+  const checks = countEntries(metadataChecks)
+  const images = countEntries(imageChecks)
+  if (!attempts.length && !checks.length && !images.length) return null
+  return <section className="diagnostic-section">
+    <h3>상품 검색 시도</h3>
+    {attempts.length > 0 && <div className="table-scroll"><table className="data-table">
+      <thead><tr><th>검색어 및 범위</th><th>엔진</th><th>원본 / 통과</th><th>상세 필터 전 / 후</th><th>제외 사유</th><th>상태 및 시간</th></tr></thead>
+      <tbody>{attempts.map((attempt, index) => <tr key={index}>
+        <td>{redactSensitive(attempt.query)}<small>{[diagnosticLabel(attempt.merchant_id), diagnosticLabel(attempt.scope)].filter(Boolean).join(' · ')}</small></td>
+        <td>{engineList(attempt.engines)}
+          {countEntries(attempt.engine_hits).map(({ label, count }) => <small key={label}>{label} {count}건</small>)}
+          {!!attempt.failed_engines?.length && <small>실패 · {engineList(attempt.failed_engines)}</small>}
+          {attempt.engine_failures?.map((failure, failureIndex) => <small key={failureIndex}>
+            {diagnosticLabel(failure.engine) ?? '—'} · <Codes values={[failure.reason]} />
+            {failure.http_status != null && ` · HTTP ${productCount(failure.http_status)}`}
+            {failure.suspended && ' · 일시 중지'}
+          </small>)}
+        </td>
+        <td>{productCount(attempt.provider_candidates)} / {productCount(attempt.results)}</td>
+        <td>{productCount(attempt.indexed_detail_pages)} / {productCount(attempt.detail_pages)}</td>
+        <td>{countEntries(attempt.exclusions).map(({ label, count }) => <small key={label}>{label} {count}건</small>)}</td>
+        <td>{searchStatus(attempt.status)}{attempt.elapsed_ms != null && <small>{productCount(attempt.elapsed_ms)}ms</small>}
+          {attempt.error_code && <small><Codes values={[attempt.error_code]} /></small>}
+        </td>
+      </tr>)}</tbody>
+    </table></div>}
+    {checks.length > 0 && <>
+      <h4>판매 페이지 확인 결과</h4>
+      <dl className="metrics">{checks.map(({ label, count }) => <Metric key={label} label={label}>{count}건</Metric>)}</dl>
+    </>}
+    {images.length > 0 && <>
+      <h4>상품 이미지 보완 및 검증</h4>
+      <dl className="metrics">{images.map(({ label, count }) => <Metric key={label} label={label === 'elapsed_ms' ? '이미지 보완 소요 시간' : label}>
+        {count}{label === 'elapsed_ms' ? 'ms' : '건'}
+      </Metric>)}</dl>
+    </>}
+  </section>
+}
+
+function DiagnosticUrl({ value }: { value?: string | null }) {
+  const href = safeUrl(value)
+  return href ? <a className="result-link diagnostic-url" href={href} target="_blank" rel="noreferrer noopener">{href}</a> : '—'
+}
+
+function ProductEvidenceAudit({ products }: { products: Product[] }) {
+  const cards = uniqueProductDetails(products)
+  if (!cards.length) return null
+  return <section className="diagnostic-section">
+    <h3>상품별 검증 정보</h3>
+    {cards.map(product => {
+      const link = product.link_evidence
+      const image = product.image_evidence
+      return <details key={product.id} className="product-diagnostic">
+        <summary>{redactSensitive(product.title)} · {redactSensitive(product.merchant)}</summary>
+        <dl className="metrics">
+          <Metric label="링크 상태"><Codes values={[product.link_status]} /></Metric>
+          <Metric label="판매처 상품 번호">{diagnosticLabel(product.listing_number) ?? '—'}</Metric>
+          <Metric label="판매처 상세 URL"><DiagnosticUrl value={product.product_url} /></Metric>
+          <Metric label="공식 상품 검색 URL"><DiagnosticUrl value={product.fallback_search_url} /></Metric>
+          <Metric label="검색 근거 URL"><DiagnosticUrl value={product.source_url} /></Metric>
+          {link && <>
+            <Metric label="서버 검증 범위 및 사유"><Codes values={[link.scope, link.reason]} /></Metric>
+            <Metric label="상세 페이지 HTTP 상태">{productCount(link.http_status)}</Metric>
+            <Metric label="robots.txt HTTP 상태">{productCount(link.robots_http_status)}</Metric>
+            {link.checked_at && <Metric label="링크 확인 시각">{redactSensitive(timeLabel(link.checked_at))}</Metric>}
+          </>}
+          <Metric label="가격 출처"><Codes values={[product.price_basis]} /></Metric>
+          <Metric label="이미지 상태"><Codes values={[product.image_status]} /></Metric>
+          {product.image_url && <Metric label="이미지 파일 URL"><DiagnosticUrl value={product.image_url} /></Metric>}
+          {image && <>
+            <Metric label="이미지 근거 URL"><DiagnosticUrl value={image.source_url} /></Metric>
+            <Metric label="이미지 일치 근거"><Codes values={[image.match_basis]} /></Metric>
+            <Metric label="이미지 검색 엔진">{diagnosticLabel(image.engine) ?? '—'}</Metric>
+            <Metric label="이미지 파일 확인 시각">{image.checked_at ? redactSensitive(timeLabel(image.checked_at)) : '—'}</Metric>
+          </>}
+        </dl>
+      </details>
+    })}
+  </section>
+}
+
 function Details({ answer }: { answer: Answer }) {
   const trace = answer.analysis?.diagnostics
   const chat = answer.chat
@@ -154,11 +269,11 @@ function Details({ answer }: { answer: Answer }) {
   }
   if (chat) searches.push(
     { kind: tools?.news ? '뉴스·웹' : '웹', used: chat.search_used, queries: chat.search_query ? [chat.search_query] : [],
-      count: chat.sources.length, status: chat.search_status, failedEngines: tools?.news?.failed_engines },
+      count: tools?.news?.articles.length ?? chat.sources.length, status: chat.search_status },
     { kind: '이미지', used: chat.image_search_used, queries: chat.image_queries,
       count: chat.images.length, status: chat.image_search_status },
-    { kind: '상품', used: chat.product_search_used, queries: chat.product_queries,
-      count: chat.products.length, status: chat.product_search_status },
+    { kind: '상품', used: chat.product_search_used || Boolean(chat.product_attempts?.length), queries: chat.product_queries,
+      count: uniqueProductDetails(chat.products).length, status: chat.product_search_status },
   )
   if (tools?.nearby) searches.push({
     kind: '주변 업체', used: tools.nearby.queries.length > 0 || tools.nearby.places.length > 0, queries: tools.nearby.queries,
@@ -167,7 +282,8 @@ function Details({ answer }: { answer: Answer }) {
 
   return <>
     <Metrics answer={answer} />
-    {tools && <ToolAudit tools={tools} />}
+    <ToolAudit tools={tools} trace={chat?.diagnostics} />
+    {chat?.diagnostics && <EngineFailures failures={chat.diagnostics.engine_failures} />}
     {trace && trace.attempts.length > 0 && <section className="diagnostic-section">
       <h3>전문 분석 모델 호출</h3>
       <div className="table-scroll"><table className="data-table">
@@ -182,6 +298,8 @@ function Details({ answer }: { answer: Answer }) {
       </table></div>
     </section>}
     {searches.length > 0 && <section className="diagnostic-section"><h3>검색 사용 기록</h3><SearchAudit rows={searches} /></section>}
+    <ProductAudit attempts={chat?.product_attempts} metadataChecks={chat?.product_metadata_checks} imageChecks={chat?.product_image_checks} />
+    {chat && <ProductEvidenceAudit products={chat.products} />}
   </>
 }
 
@@ -236,11 +354,20 @@ export function DeveloperDialog({ connection, fault, checking, onCheck, turn, se
         <Metric label="검색 상태">{search.result ? searchStatus(search.result.response.status) : search.error ? '오류' : '—'}</Metric>
         {search.result && <>
           <Metric label="실제 검색어">{redactSensitive(search.result.response.query)}</Metric>
-          <Metric label="결과 개수">{search.result.response.results.length}건</Metric>
+          <Metric label={search.result.kind === 'products' ? '상세 상품' : '결과 개수'}>
+            {search.result.kind === 'products' ? uniqueProductDetails(search.result.response.results).length : search.result.response.results.length}건
+          </Metric>
+          {search.result.kind === 'products' && typeof search.result.response.cached === 'boolean' &&
+            <Metric label="캐시 사용">{search.result.response.cached ? '예' : '아니요'}</Metric>}
           <Metric label="실패한 검색 엔진">{engineList(search.result.response.failed_engines)}</Metric>
         </>}
         {search.error && <ErrorMetrics error={search.error} />}
       </dl>
+      {search.result?.kind === 'products' && <>
+        <ProductAudit attempts={search.result.response.attempts} metadataChecks={search.result.response.metadata_checks}
+          imageChecks={search.result.response.image_checks} />
+        <ProductEvidenceAudit products={search.result.response.results} />
+      </>}
     </section>}
     {nearby && <section className="diagnostic-section">
       <h3>전문 A/S 주변 업체 조회</h3>

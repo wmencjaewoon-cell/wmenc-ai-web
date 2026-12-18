@@ -2,8 +2,8 @@ import { AlertTriangle, Check, Copy, GitCompareArrows, LoaderCircle, Paperclip, 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Answer, Conversation, Turn } from '../core/conversation'
 import { redactSensitive, userErrorMessage } from '../core/errors'
-import type { Clarification, ClarificationSelection } from '../core/types'
-import { ChatDetails, SpecialistReport } from './RepairReport'
+import type { ApiErrorDetail, Clarification, ClarificationSelection } from '../core/types'
+import { ChatDetails, ChatRepairSafety, SpecialistReport } from './RepairReport'
 import { AnswerMarkdown } from './AnswerMarkdown'
 import { incompleteReason, presentChat } from './chatPresentation'
 import { answerText } from './presentation'
@@ -18,6 +18,9 @@ interface ThreadActions {
   onProduct: (query: string) => void
   onNearby: () => void
   onLocation: () => void
+  onExpandNearby: (turn: Turn, answer: Answer, radius: number) => void
+  expandingId?: string
+  nearbyError?: { answerId: string; detail: ApiErrorDetail }
 }
 
 export function ConversationThread({ conversation, ...actions }: ThreadActions & { conversation: Conversation }) {
@@ -40,6 +43,8 @@ export function ConversationThread({ conversation, ...actions }: ThreadActions &
     return choice && turn.answers.some(answer => answer.status === 'running' || answer.status === 'done')
       ? [[choice.question_id, choice.option_id] as const] : []
   }))
+  const lastRequest = conversation.turns.at(-1)?.request
+  const recentSelectionId = lastRequest?.mode === 'chat' ? lastRequest.selection?.question_id : undefined
   return <div className="content-scroll thread-scroll" ref={scroll} onScroll={event => {
     const area = event.currentTarget
     follow.current = area.scrollHeight - area.clientHeight - area.scrollTop < 160
@@ -55,15 +60,16 @@ export function ConversationThread({ conversation, ...actions }: ThreadActions &
             </div>}
           </div>
           {answer && <Reply key={answer.id} answer={answer} turn={turn}
-            selected={selected} isLast={index === conversation.turns.length - 1} {...actions} />}
+            selected={selected} isLast={index === conversation.turns.length - 1} recentSelectionId={recentSelectionId} {...actions} />}
         </article>
       })}
     </div>
   </div>
 }
 
-function Reply({ answer, turn, busy, streamText, isLast, selected, onRetry, onDeveloper, onSelect, onProduct, onNearby, onLocation }: ThreadActions & {
-  answer: Answer; turn: Turn; isLast: boolean; selected: Map<string, string>
+function Reply({ answer, turn, busy, streamText, isLast, recentSelectionId, selected, onRetry, onDeveloper, onSelect,
+  onProduct, onNearby, onLocation, onExpandNearby, expandingId, nearbyError }: ThreadActions & {
+  answer: Answer; turn: Turn; isLast: boolean; recentSelectionId?: string; selected: Map<string, string>
 }) {
   const [copied, setCopied] = useState<'idle' | 'copied' | 'error'>('idle')
   const running = answer.status === 'running'
@@ -74,7 +80,7 @@ function Reply({ answer, turn, busy, streamText, isLast, selected, onRetry, onDe
   const choiceProps = {
     selected: chosen,
     disabled: busy || Boolean(chosen),
-    onSelect: card && (isLast || turn.request.mode === 'analysis')
+    onSelect: card && (isLast || turn.request.mode === 'analysis' || card.id === recentSelectionId)
       ? (id: string, label: string) => onSelect(turn, card, { question_id: card.id, option_id: id }, label)
       : undefined,
   }
@@ -85,6 +91,7 @@ function Reply({ answer, turn, busy, streamText, isLast, selected, onRetry, onDe
       {answer.status === 'incomplete' && <div className="incomplete-notice" role="status">
         <AlertTriangle size={16} aria-hidden="true" /><span><strong>부분 응답</strong> · {incompleteReason(answer.chat?.done_reason)}</span>
       </div>}
+      {answer.chat && <ChatRepairSafety repair={answer.chat.repair_result} markdown={body} />}
       {body && <AnswerMarkdown text={body} />}
       {running && <div className="waiting" role="status"><LoaderCircle size={17} className="spin" />
         {turn.request.mode === 'analysis' ? '증상과 상세 안내를 검증하고 있습니다…'
@@ -96,7 +103,10 @@ function Reply({ answer, turn, busy, streamText, isLast, selected, onRetry, onDe
       </p>}
       {answer.analysis && <SpecialistReport result={answer.analysis} photoKey={answer.id} {...choiceProps} onProduct={onProduct} onNearby={onNearby} />}
       {answer.chat && <ChatDetails result={answer.chat} photoKey={answer.id} newsSummaries={presentation?.newsSummaries} onLocation={onLocation}
-        usedRepresentativeRegion={answer.usedRepresentativeRegion} {...choiceProps} />}
+        markdown={body} nearby={answer.nearbyRefresh?.result ?? answer.chat.tools?.nearby}
+        usedRepresentativeRegion={answer.nearbyRefresh ? answer.nearbyRefresh.usedRepresentativeRegion : answer.usedRepresentativeRegion}
+        nearbyActions={{ onExpand: radius => onExpandNearby(turn, answer, radius), busy, expanding: expandingId === answer.id,
+          error: nearbyError?.answerId === answer.id ? nearbyError.detail : undefined }} {...choiceProps} />}
       {!running && <div className="reply-actions">
         {copy && <button type="button" className="text-button" onClick={async () => {
           try {

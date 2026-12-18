@@ -68,20 +68,47 @@ export interface SearchImage {
   content_verification?: 'not_checked' | 'reviewed'
 }
 
+export type ProductLinkStatus = 'verified' | 'search_result_only' | 'access_restricted' | 'removed_or_discontinued' | 'unverified' | 'official_search'
+export type ProductImageStatus = 'merchant_official' | 'manufacturer_official' | 'matched_search' | 'reference' | 'unverified'
+
 export interface Product {
   id: number
   title: string
   brand: string | null
+  material?: string | null
   merchant: string
+  merchant_id?: string | null
   product_url: string | null
+  listing_number?: string | null
+  link_status?: ProductLinkStatus
+  link_evidence?: {
+    reason: string
+    scope: 'core_server'
+    http_status: number | null
+    robots_http_status: number | null
+    checked_at: string | null
+  } | null
+  fallback_search_url?: string | null
   image_url: string | null
+  image_status?: ProductImageStatus
+  image_evidence?: {
+    source_url: string
+    match_basis: 'product_page_metadata' | 'indexed_listing' | 'same_product_url' | 'same_listing_id' | 'official_brand_model'
+    engine: string | null
+    checked_at: string | null
+  } | null
   price: number | null
   currency: string | null
   price_basis: 'search_snippet' | 'provider_metadata' | null
   description: string | null
+  specifications?: Record<string, string> | null
   specification_match: 'not_requested' | 'matched_in_search_metadata' | 'unconfirmed'
   availability: string | null
   source_url: string
+  engine?: string | null
+  retrieved_at?: string
+  metadata_source_url?: string | null
+  metadata_checked_at?: string | null
   verification_status: 'search_result_only' | 'sale_page_verified'
   link_type: 'product_page' | 'search_page' | 'comparison_page'
 }
@@ -97,10 +124,46 @@ export interface SearchResponse<Result> {
   failed_engines: string[]
 }
 
+export interface MerchantSearchLink {
+  merchant_id: string
+  merchant: string
+  url: string
+  link_type: 'search_page'
+  link_status?: 'official_search'
+  product_id?: number | null
+  product_title?: string | null
+}
+
+export interface ProductSearchAttempt {
+  query: string
+  merchant_id?: string | null
+  scope?: string | null
+  status: SearchStatus
+  provider_candidates: number
+  indexed_detail_pages?: number
+  results: number
+  detail_pages: number
+  engines?: string[]
+  engine_hits?: Record<string, number>
+  exclusions?: Record<string, number>
+  elapsed_ms?: number | null
+  failed_engines?: string[]
+  engine_failures?: ChatDiagnostics['engine_failures']
+  error_code?: string | null
+}
+
+export interface ProductSearchResponse extends SearchResponse<Product> {
+  merchant_search_links?: MerchantSearchLink[]
+  attempts?: ProductSearchAttempt[]
+  metadata_checks?: Record<string, number>
+  image_checks?: Record<string, number>
+  cached?: boolean
+}
+
 export type SearchResult =
   | { kind: 'web'; response: SearchResponse<Source> }
   | { kind: 'images'; response: SearchResponse<SearchImage> }
-  | { kind: 'products'; response: SearchResponse<Product> }
+  | { kind: 'products'; response: ProductSearchResponse }
 
 export type Risk = 'low' | 'medium' | 'high' | 'unknown'
 export type Difficulty = 'easy' | 'moderate' | 'hard' | 'unknown'
@@ -114,6 +177,7 @@ export interface RepairItem {
   name: string
   image_ids: number[]
   product_ids: number[]
+  purchase_condition?: string | null
 }
 
 export interface RepairResult {
@@ -121,6 +185,7 @@ export interface RepairResult {
   problem_summary: string
   observations: string[]
   possible_causes: { name: string; reason: string; confirming_sign: string | null; unverified: string }[]
+  cause_certainty?: 'unknown' | 'possible'
   risk_level: Risk
   difficulty: Difficulty
   recommended_action: RepairAction
@@ -144,6 +209,7 @@ export interface RepairResult {
   }[]
   clarification: Clarification | null
   professional_checks: string[]
+  service_search?: string[]
   likely_parts: RepairItem[]
   repair_overview: string[]
   stop_conditions: string[]
@@ -172,7 +238,17 @@ export interface ChatResult {
   product_queries: string[]
   products: Product[]
   product_groups: { name: string; product_ids: number[]; compatibility_note: string }[]
+  merchant_search_links?: MerchantSearchLink[]
+  product_price_order?: boolean
+  product_attempts?: ProductSearchAttempt[]
+  product_metadata_checks?: Record<string, number>
+  product_image_checks?: Record<string, number>
   tools?: ToolResults | null
+  diagnostics?: ChatDiagnostics | null
+}
+
+export interface ChatResponse extends ChatResult {
+  repair_context_token?: string | null
 }
 
 export interface NewsResult {
@@ -192,6 +268,13 @@ export interface NewsResult {
     evidence_basis?: 'public_article' | 'publisher_metadata' | 'publisher_feed' | 'search_excerpt'
   }[]
   failed_engines: string[]
+  requested_start_date?: string | null
+  requested_end_date?: string | null
+  searched_start_date?: string | null
+  searched_end_date?: string | null
+  period_expanded?: boolean
+  results_limited?: boolean
+  notice?: string | null
 }
 
 export interface WeatherSource {
@@ -267,14 +350,20 @@ export interface NearbyResult {
   location_source: 'home' | 'selected_region' | 'work_site' | 'current' | null
   area: string | null
   radius_m: number | null
+  requested_radius_m?: number | null
+  radius_source?: 'request' | 'location' | 'account' | 'default' | null
   queries: string[]
   places: LocalBusiness[]
   errors: string[]
+  kind?: 'retail' | 'product_store' | 'repair_service' | null
+  notice?: string | null
+  radius_expansion_suggested?: boolean
 }
 
 export interface LocalBusiness {
   name: string
   category: string
+  store_type?: string | null
   distance_m: number
   address: string
   phone: string | null
@@ -296,12 +385,27 @@ export interface ToolResults {
   weather?: WeatherResult | null
   nearby?: NearbyResult | null
   calculations?: CalculationResult[]
-  runs?: { name: string; status: string; elapsed_ms: number }[]
+  runs?: ToolRun[]
+  section_order?: ('repair' | 'nearby')[]
+}
+
+interface ToolRun {
+  name: string
+  status: string
+  elapsed_ms: number
+}
+
+export interface ChatDiagnostics {
+  elapsed_ms: number
+  model_calls: number
+  model_elapsed_ms: number
+  tools: ToolRun[]
+  engine_failures: { engine: string; reason: string; suspended: boolean; http_status: number | null }[]
 }
 
 export type ChatEvent =
   | { type: 'delta'; content: string }
-  | ({ type: 'done' } & ChatResult)
+  | ({ type: 'done' } & ChatResponse)
   | { type: 'error'; error: ApiErrorDetail }
 
 export interface AnalysisRequest {

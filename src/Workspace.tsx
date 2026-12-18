@@ -6,7 +6,7 @@ import { redactSensitive } from './core/errors'
 import {
   ACCEPT_MEDIA, DEFAULT_CHAT_OPTIONS, matchAttachments, mediaError, normalizeMedia, previousMessages,
 } from './core/conversation'
-import type { ChatMode, Conversation, Turn, TurnRequest, View } from './core/conversation'
+import type { Answer, ChatMode, Conversation, Turn, TurnRequest, View } from './core/conversation'
 import type { ApiErrorDetail, ChatOptions, Clarification, ClarificationSelection, SearchLocationChoice, UserContext } from './core/types'
 import { useConversations } from './core/useConversations'
 import { Composer } from './components/Composer'
@@ -45,7 +45,7 @@ interface MediaRequest {
 export function Workspace({
   userId, core, context, theme, onTheme, view, setView, account, onSignOut, connection, fault, checking, onCheck,
 }: WorkspaceProps) {
-  const { conversations, active, streamText, storageError, run, stop } = useConversations(core, userId)
+  const { conversations, active, streamText, storageError, nearbyError, run, expandNearby, stop } = useConversations(core, userId)
   const [currentId, setCurrentId] = useState<string>()
   const [draft, setDraft] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -58,6 +58,7 @@ export function Workspace({
   const [nearby, setNearby] = useState(false)
   const [nearbyRun, setNearbyRun] = useState<NearbyRun | null>(null)
   const [selectingLocation, setSelectingLocation] = useState(false)
+  const [radiusSearch, setRadiusSearch] = useState<{ run: (choice?: SearchLocationChoice) => void }>()
   const [searchLocation, setSearchLocation] = useState<SearchLocationChoice>()
   const [mediaRequest, setMediaRequest] = useState<MediaRequest | null>(null)
   const [media] = useState(() => new Map<string, File[]>())
@@ -68,6 +69,7 @@ export function Workspace({
     setFiles([])
     setError('')
     setSearchLocation(undefined)
+    setRadiusSearch(undefined)
   }
 
   function navigate(next: View, product = false) {
@@ -173,7 +175,7 @@ export function Workspace({
 
   function answerChoice(turn: Turn, card: Clarification, selection: ClarificationSelection, label: string) {
     if (!current || active) return
-    const original = refreshedRequest(current, turn)
+    const original = turn.request
     const request: TurnRequest = original.mode === 'analysis'
       ? { ...original, payload: { ...original.payload, clarification_answer: selection } }
       : { ...original, messages: [...original.messages, { role: 'user', content: label }], selection }
@@ -181,6 +183,21 @@ export function Workspace({
       id: crypto.randomUUID(), text: `${card.question}\n${label}`, request, answers: [],
     }, files, request.mode === 'chat' ? searchLocation : undefined))
     if (request.mode === 'chat') setSearchLocation(undefined)
+  }
+
+  function enlargeRadius(turn: Turn, answer: Answer, radius: number) {
+    if (!current || active || turn.request.mode !== 'chat') return
+    const nearby = answer.nearbyRefresh?.result ?? answer.chat?.tools?.nearby
+    const question = turn.request.messages.at(-1)?.content
+    if (!question || !nearby?.radius_expansion_suggested || nearby.radius_m == null
+      || !Number.isInteger(radius) || radius <= nearby.radius_m || radius > 20_000) return
+    const query = Array.from(question).slice(0, 4000).join('')
+    const search = (location?: SearchLocationChoice) => expandNearby(current.id, turn.id, answer.id, query, radius, location)
+    if (answer.nearbyLocationWasSelected || nearby.location_source === 'current' || nearby.location_source === 'work_site') {
+      setRadiusSearch({ run: search })
+    } else {
+      void search()
+    }
   }
 
   const diagnosticTurn = developer?.turnId
@@ -202,13 +219,16 @@ export function Workspace({
         : current ? <ConversationThread key={current.id} conversation={current} busy={Boolean(active)}
           streamText={active?.conversationId === currentId ? streamText : ''} onRetry={retry}
           onDeveloper={turn => setDeveloper({ turnId: turn.id })} onSelect={answerChoice}
-          onProduct={openProducts} onNearby={() => setNearby(true)} onLocation={() => setSelectingLocation(true)} />
+          onProduct={openProducts} onNearby={() => setNearby(true)} onLocation={() => setSelectingLocation(true)}
+          onExpandNearby={enlargeRadius} expandingId={active?.kind === 'nearby' ? active.answerId : undefined} nearbyError={nearbyError} />
           : <div className="content-scroll welcome-scroll"><Welcome view={view} onPrompt={setDraft} onNavigate={navigate} /></div>}
     </Shell>
     {developer && <DeveloperDialog connection={connection} fault={fault} checking={checking} onCheck={onCheck} turn={diagnosticTurn}
       search={view === 'search' ? searchRun : undefined} nearby={view === 'analysis' ? nearbyRun : undefined} onClose={() => setDeveloper(null)} />}
     {nearby && <NearbyDialog core={core} onClose={() => setNearby(false)} onRun={setNearbyRun} />}
-    {selectingLocation && <SearchLocationDialog core={core} context={context} onClose={() => setSelectingLocation(false)}
+    {radiusSearch ? <SearchLocationDialog core={core} context={context} forRadiusExpansion onClose={() => setRadiusSearch(undefined)}
+      onSelect={choice => { if (choice) radiusSearch.run(choice); setRadiusSearch(undefined) }} />
+      : selectingLocation && <SearchLocationDialog core={core} context={context} onClose={() => setSelectingLocation(false)}
       onSelect={choice => { setSearchLocation(choice); setSelectingLocation(false) }} />}
     {mediaRequest && <Reattach request={mediaRequest} onClose={() => setMediaRequest(null)}
       onReady={files => {
@@ -225,7 +245,7 @@ function commaList(input: string) {
 
 function refreshedRequest(conversation: Conversation, turn: Turn): TurnRequest {
   const { request } = turn
-  if (request.mode === 'analysis') return request
+  if (request.mode === 'analysis' || request.selection) return request
   const index = conversation.turns.findIndex(entry => entry.id === turn.id)
   return { ...request, messages: [...previousMessages(conversation.turns.slice(0, index)), ...request.messages.slice(-1)] }
 }

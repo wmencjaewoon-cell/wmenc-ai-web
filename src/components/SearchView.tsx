@@ -4,8 +4,8 @@ import { errorDetail, MAX_SEARCH_QUERY } from '../core/client'
 import type { CoreClient } from '../core/client'
 import { redactSensitive, userErrorMessage } from '../core/errors'
 import type { ApiErrorDetail, SearchKind, SearchResult } from '../core/types'
-import { ImageCards, ProductCards, SourceCards } from './ResultCards'
-import { SEARCH_STATUS } from './presentation'
+import { ImageCards, ProductCards, ProductReferenceLinks, SourceCards } from './ResultCards'
+import { SEARCH_STATUS, uniqueProductDetails } from './presentation'
 
 const TABS = [
   { kind: 'web', title: '웹', icon: Globe2 },
@@ -76,6 +76,8 @@ export function SearchView({ core, initial, onResult, onLogin }: {
   }
 
   const result = run?.result
+  const products = result?.kind === 'products' ? uniqueProductDetails(result.response.results) : []
+  const count = result?.kind === 'products' ? products.length : result?.response.results.length ?? 0
   return <div className="content-scroll">
     <section className="search-view page-width">
       <div className="search-heading">
@@ -101,13 +103,18 @@ export function SearchView({ core, initial, onResult, onLogin }: {
       {result && <>
         <div className="search-summary">
           <h3>“{redactSensitive(result.response.query)}”</h3>
-          <span>{SEARCH_STATUS[result.response.status]} · {result.response.results.length}건</span>
+          <span>{SEARCH_STATUS[result.response.status]} · {result.kind === 'products' ? `상세 상품 ${count}건` : `${count}건`}</span>
         </div>
         {result.response.status === 'partial' && <p className="section-note">일부 검색 결과를 불러오지 못했습니다.</p>}
-        {result.response.results.length === 0 && <p className="inline-notice">표시할 검색 결과가 없습니다.</p>}
+        {result.response.results.length === 0 && !(result.kind === 'products' && result.response.merchant_search_links?.length) &&
+          <p className="inline-notice">표시할 검색 결과가 없습니다.</p>}
         {result.kind === 'web' && <SourceCards sources={result.response.results} />}
         {result.kind === 'images' && <ImageCards images={result.response.results} />}
-        {result.kind === 'products' && <ProductCards products={result.response.results} />}
+        {result.kind === 'products' && <>
+          <ProductCards products={products} merchantLinks={result.response.merchant_search_links} />
+          <ProductReferenceLinks products={products.length ? [] : result.response.results} details={products}
+            merchantLinks={result.response.merchant_search_links} />
+        </>}
       </>}
     </section>
   </div>

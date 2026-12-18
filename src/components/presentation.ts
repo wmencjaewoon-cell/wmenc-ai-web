@@ -1,4 +1,4 @@
-import type { AnalysisResult, Difficulty, ManualStatus, Phase, Risk, SearchStatus, SpecialistAction } from '../core/types'
+import type { AnalysisResult, Difficulty, ManualStatus, MerchantSearchLink, Phase, Product, Risk, SearchImage, SearchStatus, SpecialistAction } from '../core/types'
 import type { Answer } from '../core/conversation'
 import { redactSensitive, userErrorMessage } from '../core/errors'
 
@@ -44,6 +44,33 @@ export function safeUrl(value?: string | null, protocol?: 'https:') {
 export function hostOf(value: string) {
   const url = safeUrl(value)
   return url ? new URL(url).hostname : ''
+}
+
+export function searchImageUrls(image: SearchImage) {
+  return [...new Set([safeUrl(image.thumbnail_url), safeUrl(image.image_url)].filter(url => url !== null))]
+}
+
+export function productLinkKey(value?: string | null) {
+  return safeUrl(value)?.split('#', 1)[0]
+}
+
+export function isProductDetail(product: Product) {
+  return product.link_type === 'product_page' && product.link_status !== 'official_search'
+}
+
+export function uniqueProductDetails(products: Product[]) {
+  const seen = new Set<string>()
+  return products.filter(product => {
+    if (!isProductDetail(product)) return false
+    const key = productLinkKey(product.product_url) ?? productLinkKey(product.source_url) ?? `product:${product.id}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+export function productFallbackUrl(product: Product, merchantLinks: MerchantSearchLink[]) {
+  return safeUrl(product.fallback_search_url) ?? safeUrl(merchantLinks.find(link => link.product_id === product.id)?.url)
 }
 
 export function seconds(value?: number | null) {

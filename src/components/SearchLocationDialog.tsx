@@ -18,9 +18,10 @@ function administrativeArea(value: string) {
   return area
 }
 
-export function SearchLocationDialog({ core, context, onSelect, onClose }: {
+export function SearchLocationDialog({ core, context, onSelect, onClose, forRadiusExpansion }: {
   core: CoreClient; context: UserContext
   onSelect: (choice: SearchLocationChoice | undefined) => void; onClose: () => void
+  forRadiusExpansion?: boolean
 }) {
   const [showHomes, setShowHomes] = useState(false)
   const [homes, setHomes] = useState<HomeChoice[]>()
@@ -75,9 +76,10 @@ export function SearchLocationDialog({ core, context, onSelect, onClose }: {
   }
 
   return <Dialog title="검색 위치" icon={<MapPin size={18} />} onClose={onClose}>
-    <p className="dialog-intro">한 번의 검색 요청에만 적용합니다. 질문에 지역을 적으면 해당 지역이 우선하며, ‘우리 집’은 등록한 집, ‘내 주변’은 현재 위치를 사용합니다.</p>
+    <p className="dialog-intro">{forRadiusExpansion ? '더 넓은 반경으로 다시 검색할 기준 위치를 선택해 주세요.'
+      : '한 번의 검색 요청에만 적용합니다. 질문에 지역을 적으면 해당 지역이 우선하며, ‘우리 집’은 등록한 집, ‘내 주변’은 현재 위치를 사용합니다.'}</p>
     <div className="location-choices">
-      <button type="button" className="choice-button" onClick={() => onSelect(undefined)}>질문에 따라 자동 선택 <ChevronRight size={15} /></button>
+      {!forRadiusExpansion && <button type="button" className="choice-button" onClick={() => onSelect(undefined)}>질문에 따라 자동 선택 <ChevronRight size={15} /></button>}
       <button type="button" className="choice-button" onClick={loadHomes} aria-expanded={showHomes}><Home size={16} />등록한 집 선택 <ChevronRight size={15} /></button>
       {showHomes && <div className="home-choices">
         {!homes && !homeError && <p role="status" className="section-note">등록한 집을 불러오는 중입니다.</p>}

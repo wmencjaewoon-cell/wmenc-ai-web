@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import type { ChatResult, NewsResult, WeatherResult } from '../core/types'
-import { safeUrl } from './presentation'
+import { productLinkKey, safeUrl } from './presentation'
 
 const markdownParser = unified().use(remarkParse).use(remarkGfm)
 const koreaClock = new Intl.DateTimeFormat('en-US', {
@@ -14,6 +14,11 @@ const koreaClock = new Intl.DateTimeFormat('en-US', {
 function compact(value: string) {
   return value.normalize('NFKC').toLowerCase().replace(/(?<=\d)\.(?=\d)/g, '․')
     .replace(/[−-](?=\d)/g, '−').replace(/[^\p{L}\p{N}%°−․]/gu, '')
+}
+
+export function hasMarkdownText(markdown: string, text: string) {
+  const expected = compact(text)
+  return Boolean(expected && compact(markdown).includes(expected))
 }
 
 function koreanTime(value: string) {
@@ -75,6 +80,8 @@ function cardText(result: ChatResult) {
   if (nearby) {
     const visitNote = '거리는 기준 위치에서 잰 직선거리입니다. 상품 재고와 영업 여부는 방문 전에 확인해 주세요.'
     headings.add('주변 업체')
+    headings.add('구매 가능성이 있는 주변 판매점')
+    headings.add('주변 수리업체')
     for (const place of nearby.places) {
       const metres = place.distance_m
       const distances = [`${metres}m`]
@@ -86,6 +93,7 @@ function cardText(result: ChatResult) {
         const row = `${place.name} ${distance} ${place.address}`
         facts.push(row, `${row} ${visitNote}`, `${place.name} ${place.address} ${distance}`,
           `${place.name} ${distance} 주소 ${place.address}`)
+        if (place.store_type) facts.push(`${place.name} ${place.store_type} ${distance} ${place.address}`)
       }
     }
     if (nearby.status === 'location_required') facts.push(
@@ -96,8 +104,12 @@ function cardText(result: ChatResult) {
       '찾을 부품이나 업체 업종을 구체적으로 알려 주세요. 예를 들어 철물점이나 샤워기 호스를 검색할 수 있습니다.',
     )
     if (nearby.status === 'unconfigured' || nearby.status === 'unavailable') facts.push('카카오 지역검색 결과를 현재 확인할 수 없습니다.')
-    if (nearby.status === 'no_results') facts.push('설정한 반경에서 요청 업종에 맞는 업체를 찾지 못했습니다.')
-    if (nearby.places.length) facts.push(visitNote)
+    if (nearby.status === 'no_results') {
+      const empty = '설정한 반경에서 요청 업종에 맞는 업체를 찾지 못했습니다.'
+      facts.push(empty, [empty, nearby.notice].filter(Boolean).join(' '))
+    }
+    if (nearby.places.length) facts.push(visitNote, '거리는 기준 위치에서 잰 직선거리입니다. 영업 여부는 방문 전에 확인해 주세요.')
+    if (nearby.notice) facts.push(nearby.notice)
   }
   if (tools?.weather) {
     headings.add(`${tools.weather.area || '선택한 지역'} 기상청 관측과 예보`)
@@ -130,7 +142,8 @@ function cardText(result: ChatResult) {
       }
     }
     if (repair.tools.length) facts.push(`공구 ${repair.tools.map(item => item.name).join(', ')}`)
-    if (repair.parts.length) facts.push(`부품 ${repair.parts.map(item => item.name).join(', ')}`)
+    if (repair.parts.length) facts.push(`부품 ${repair.parts.map(item => item.name).join(', ')}`,
+      `부품 ${repair.parts.map(item => item.purchase_condition ? `${item.name} (${item.purchase_condition})` : item.name).join(', ')}`)
     if (repair.procedure_status === 'reviewed') {
       headings.add(`${repair.issue_area} 교체 방법`)
       if (repair.applicability?.length) {
@@ -223,20 +236,55 @@ function articleSummary(
   return ''
 }
 
+function withoutMerchantLinkBlock(markdown: string, result: ChatResult) {
+  const links = new Set([
+    ...(result.merchant_search_links ?? []).map(link => productLinkKey(link.url)),
+    ...result.products.map(product => productLinkKey(product.fallback_search_url)),
+  ].filter(Boolean))
+  if (!links.size || !markdown.includes('공식 상품 검색 페이지')) return markdown
+
+  const { children } = markdownParser.parse(markdown)
+  const removals: { start: number; end: number }[] = []
+  function removeBlock(first: RootContent | ListItem, last = first) {
+    const start = first.position?.start.offset
+    const end = last.position?.end.offset
+    if (start !== undefined && end !== undefined) removals.push({ start, end })
+  }
+  for (const [index, node] of children.entries()) {
+    const heading = children[index - 1]
+    if (node.type !== 'list' || !heading || !['heading', 'paragraph'].includes(heading.type)
+      || toString(heading).trim() !== '공식 상품 검색 페이지') continue
+    const linkedItems = node.children.filter(item => {
+      const paragraph = item.children[0]
+      if (item.children.length !== 1 || paragraph?.type !== 'paragraph' || paragraph.children.length !== 1) return false
+      const link = paragraph.children[0]
+      return link?.type === 'link' && links.has(productLinkKey(link.url))
+    })
+    if (linkedItems.length === node.children.length) {
+      removeBlock(heading, node)
+    } else {
+      for (const item of linkedItems) removeBlock(item)
+    }
+  }
+  for (const { start, end } of removals.reverse()) markdown = markdown.slice(0, start) + markdown.slice(end)
+  return removals.length ? markdown.trim() : markdown
+}
+
 export function presentChat(result: ChatResult) {
   const newsSummaries = new Map<number, string>()
-  if (typeof result.display_answer === 'string') return { markdown: result.display_answer, newsSummaries }
+  if (typeof result.display_answer === 'string') return { markdown: withoutMerchantLinkBlock(result.display_answer, result), newsSummaries }
+  const answer = withoutMerchantLinkBlock(result.answer, result)
   if (!result.repair_result && !result.tools && !['repetition', 'length'].includes(result.done_reason ?? '')) {
-    return { markdown: result.answer, newsSummaries }
+    return { markdown: answer, newsSummaries }
   }
   const articles = result.tools?.news?.articles ?? []
   const { facts, headings } = cardText(result)
   if (!facts.size && !headings.size && !articles.length && !result.repair_result) {
-    return { markdown: result.answer, newsSummaries }
+    return { markdown: answer, newsSummaries }
   }
   const imageUrls = new Set(result.images.flatMap(image => [safeUrl(image.image_url), safeUrl(image.thumbnail_url)].filter(Boolean)))
-  const tree = markdownParser.parse(result.answer)
-  const raw = (node: RootContent | ListItem) => result.answer.slice(node.position?.start.offset, node.position?.end.offset)
+  const tree = markdownParser.parse(answer)
+  const raw = (node: RootContent | ListItem) => answer.slice(node.position?.start.offset, node.position?.end.offset)
   const newsHeading = /뉴스|기사|웹 검색 요약/
   let inNews = false
 

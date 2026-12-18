@@ -2,14 +2,25 @@ import { useEffect, useRef, useState } from 'react'
 import { errorDetail } from './client'
 import type { CoreClient } from './client'
 import { redactSensitive } from './errors'
-import { chatIsIncomplete, readConversations } from './conversation'
+import { chatIsIncomplete, readConversations, withoutPrivateChatFields } from './conversation'
 import type { Answer, Conversation, Turn } from './conversation'
-import type { SearchLocationChoice } from './types'
+import type { ApiErrorDetail, NearbyResult, SearchLocationChoice } from './types'
 
 interface ActiveRun {
   controller: AbortController
   conversationId: string
   answerId: string
+  kind: 'reply' | 'nearby'
+}
+
+interface RepairContext {
+  token: string
+  userTurns: string[]
+}
+
+function representativeRegionUsed(nearby: NearbyResult | null | undefined, choice?: SearchLocationChoice): true | undefined {
+  return choice?.representativeRegion && nearby?.location_source === 'selected_region'
+    && nearby.area === choice.representativeRegion ? true : undefined
 }
 
 export function useConversations(core: CoreClient, userId: string) {
@@ -18,16 +29,24 @@ export function useConversations(core: CoreClient, userId: string) {
   const [active, setActive] = useState<ActiveRun | null>(null)
   const [streamText, setStreamText] = useState('')
   const [storageError, setStorageError] = useState(false)
+  const [nearbyError, setNearbyError] = useState<{ answerId: string; detail: ApiErrorDetail }>()
   const activeRef = useRef<ActiveRun | null>(null)
+  const repairContexts = useRef(new Map<string, RepairContext>())
 
-  useEffect(() => () => {
-    activeRef.current?.controller.abort()
-    activeRef.current = null
+  useEffect(() => {
+    const contexts = repairContexts.current
+    return () => {
+      activeRef.current?.controller.abort()
+      activeRef.current = null
+      contexts.clear()
+    }
   }, [])
 
   useEffect(() => {
     try {
-      localStorage.setItem(key, JSON.stringify(conversations))
+      localStorage.setItem(key, JSON.stringify(conversations.map(conversation => ({
+        ...conversation, turns: conversation.turns.map(turn => ({ ...turn, answers: turn.answers.map(withoutPrivateChatFields) })),
+      }))))
     } catch {
       queueMicrotask(() => setStorageError(true))
     }
@@ -38,14 +57,14 @@ export function useConversations(core: CoreClient, userId: string) {
     const pending: Answer = {
       id: crypto.randomUUID(), startedAt: Date.now(), status: 'running', text: '',
     }
-    const work = { controller: new AbortController(), conversationId: conversation.id, answerId: pending.id }
+    const work: ActiveRun = { controller: new AbortController(), conversationId: conversation.id, answerId: pending.id, kind: 'reply' }
     activeRef.current = work
     setActive(work)
     setStreamText('')
     setConversations(list => {
       const current = list.find(item => item.id === conversation.id) ?? conversation
       const turns = current.turns.some(item => item.id === turn.id)
-        ? current.turns.map(item => item.id === turn.id ? { ...item, answers: [...item.answers, pending] } : item)
+        ? current.turns.map(item => item.id === turn.id ? { ...item, request: turn.request, answers: [...item.answers, pending] } : item)
         : [...current.turns, { ...turn, answers: [pending] }]
       return [
         { ...current, updatedAt: pending.startedAt, turns },
@@ -62,21 +81,33 @@ export function useConversations(core: CoreClient, userId: string) {
       try {
         if (turn.request.mode === 'chat') {
           const { messages, options, selection } = turn.request
-          const result = await core.chat(messages, options, selection, signal, delta => {
+          const userTurns = messages.filter(message => message.role === 'user').map(message => message.content)
+          const context = repairContexts.current.get(conversation.id)
+          // Core binds the token to the exact preceding user turns, including the prior request.
+          const tokenMatches = context?.userTurns.length === userTurns.length - 1
+            && context.userTurns.every((message, index) => message === userTurns[index])
+          const { repair_context_token, ...result } = await core.chat(messages, options, selection, {
+            conversation_id: conversation.id,
+            repair_context_token: tokenMatches ? context.token : undefined,
+          }, signal, delta => {
             text += delta
             if (!signal.aborted) setStreamText(text)
           }, searchLocation?.payload)
+          if (activeRef.current === work && !signal.aborted) {
+            if (typeof repair_context_token === 'string' && repair_context_token) {
+              repairContexts.current.set(conversation.id, { token: repair_context_token, userTurns })
+            } else {
+              repairContexts.current.delete(conversation.id)
+            }
+          }
           const safeText = redactSensitive(result.answer)
           const display = typeof result.display_answer === 'string' ? redactSensitive(result.display_answer) : result.display_answer
           answer = {
             ...pending, status: chatIsIncomplete(result) ? 'incomplete' : 'done', text: safeText,
             chat: { ...result, answer: safeText, display_answer: display },
           }
-          const nearby = result.tools?.nearby
-          if (searchLocation?.representativeRegion && nearby?.location_source === 'selected_region'
-            && nearby.area === searchLocation.representativeRegion) {
-            answer.usedRepresentativeRegion = true
-          }
+          answer.usedRepresentativeRegion = representativeRegionUsed(result.tools?.nearby, searchLocation)
+          if (searchLocation && result.tools?.nearby) answer.nearbyLocationWasSelected = true
         } else {
           const result = await core.analyze(turn.request.payload, files, signal)
           answer = {
@@ -90,6 +121,7 @@ export function useConversations(core: CoreClient, userId: string) {
           : { ...pending, status: 'failed', text: redactSensitive(text), error: errorDetail(error) }
       }
       if (activeRef.current !== work) return
+      if (signal.aborted && turn.request.mode === 'chat') repairContexts.current.delete(conversation.id)
       if (signal.aborted && (answer.status === 'done' || answer.status === 'incomplete')) {
         answer = { ...pending, status: 'cancelled', text: redactSensitive(text) }
       }
@@ -107,5 +139,35 @@ export function useConversations(core: CoreClient, userId: string) {
     }
   }
 
-  return { conversations, active, streamText, storageError, run, stop: () => activeRef.current?.controller.abort() }
+  async function expandNearby(conversationId: string, turnId: string, answerId: string, query: string, radius: number, location?: SearchLocationChoice) {
+    if (activeRef.current) return
+    const work: ActiveRun = { controller: new AbortController(), conversationId, answerId, kind: 'nearby' }
+    const { signal } = work.controller
+    activeRef.current = work
+    setActive(work)
+    setNearbyError(undefined)
+    try {
+      const result = await core.searchNearby(query, radius, location?.payload, signal)
+      if (signal.aborted) return
+      const nearbyRefresh = { result, usedRepresentativeRegion: representativeRegionUsed(result, location) }
+      setConversations(list => list.map(conversation => conversation.id === conversationId ? {
+        ...conversation,
+        turns: conversation.turns.map(turn => turn.id === turnId ? {
+          ...turn,
+          answers: turn.answers.map(answer => answer.id === answerId ? {
+            ...answer, nearbyRefresh, nearbyLocationWasSelected: location ? true : answer.nearbyLocationWasSelected,
+          } : answer),
+        } : turn),
+      } : conversation))
+    } catch (error) {
+      if (!signal.aborted) setNearbyError({ answerId, detail: errorDetail(error) })
+    } finally {
+      if (activeRef.current === work) {
+        activeRef.current = null
+        setActive(null)
+      }
+    }
+  }
+
+  return { conversations, active, streamText, storageError, nearbyError, run, expandNearby, stop: () => activeRef.current?.controller.abort() }
 }
