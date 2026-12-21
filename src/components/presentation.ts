@@ -82,6 +82,7 @@ export function answerText(answer: Answer) {
   const report = analysis?.report
   if (!analysis || !report) return redactSensitive(answer.text || analysis?.clarification?.question
     || (answer.error ? userErrorMessage(answer.error, analysis ? 'analysis' : 'chat') : ''))
+  const presentation = analysis.presentation ?? analysis.diagnostics
   const steps = analysis.steps.map((step, index) => `${index + 1}. ${step.title}\n\n   ${step.detail}`).join('\n\n')
   const bullets = (title: string, items: string[]) => items.length
     ? `### ${title}\n\n${items.map(item => `- ${item}`).join('\n')}` : ''
@@ -90,8 +91,8 @@ export function answerText(answer: Answer) {
     report.reason,
     bullets('진단', [
       `위험도 · ${RISK[report.risk_level]}`,
-      `진단 추정 난이도 · ${DIFFICULTY[analysis.diagnostics.difficulty]}`,
-      ACTION[report.recommended_action], MANUAL[analysis.diagnostics.manual_status],
+      presentation ? `진단 추정 난이도 · ${DIFFICULTY[presentation.difficulty]}` : '',
+      ACTION[report.recommended_action], presentation ? MANUAL[presentation.manual_status] : '',
     ]),
     analysis.clarification?.question,
     bullets('작업 중단 조건', report.stop_conditions),

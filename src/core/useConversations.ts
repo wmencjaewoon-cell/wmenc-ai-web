@@ -1,9 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { errorDetail } from './client'
 import type { CoreClient } from './client'
 import { redactSensitive } from './errors'
-import { chatIsIncomplete, readConversations, withoutPrivateChatFields } from './conversation'
+import { chatIsIncomplete } from './conversation'
 import type { Answer, Conversation, Turn } from './conversation'
+import { answerRecord, latestNearby, legacyHistory, mergeHistory, nearbyRecord, questionRecord, roomRecord } from './conversationHistory'
+import type { HistoryRecord } from './conversationHistory'
+import { useHistorySync } from './useHistorySync'
 import type { ApiErrorDetail, NearbyResult, SearchLocationChoice } from './types'
 
 interface ActiveRun {
@@ -24,11 +27,12 @@ function representativeRegionUsed(nearby: NearbyResult | null | undefined, choic
 }
 
 export function useConversations(core: CoreClient, userId: string) {
-  const key = `wm-ai-conversations-v1:${userId}`
-  const [conversations, setConversations] = useState(() => readConversations(key))
+  const [legacy] = useState(() => legacyHistory(userId))
+  const [conversations, setConversations] = useState(() => mergeHistory([], legacy))
+  const restore = useCallback((records: HistoryRecord[]) => setConversations(list => mergeHistory(list, records)), [])
+  const history = useHistorySync(userId, legacy, restore)
   const [active, setActive] = useState<ActiveRun | null>(null)
   const [streamText, setStreamText] = useState('')
-  const [storageError, setStorageError] = useState(false)
   const [nearbyError, setNearbyError] = useState<{ answerId: string; detail: ApiErrorDetail }>()
   const activeRef = useRef<ActiveRun | null>(null)
   const repairContexts = useRef(new Map<string, RepairContext>())
@@ -42,20 +46,13 @@ export function useConversations(core: CoreClient, userId: string) {
     }
   }, [])
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(key, JSON.stringify(conversations.map(conversation => ({
-        ...conversation, turns: conversation.turns.map(turn => ({ ...turn, answers: turn.answers.map(withoutPrivateChatFields) })),
-      }))))
-    } catch {
-      queueMicrotask(() => setStorageError(true))
-    }
-  }, [conversations, key])
-
   function run(conversation: Conversation, turn: Turn, files: File[] = [], searchLocation?: SearchLocationChoice) {
     if (activeRef.current) return
+    const startedAt = Math.max(Date.now(), (conversation.turns.at(-1)?.createdAt ?? 0) + 1,
+      (turn.answers.at(-1)?.startedAt ?? 0) + 1)
+    const createdAt = turn.createdAt ?? startedAt
     const pending: Answer = {
-      id: crypto.randomUUID(), startedAt: Date.now(), status: 'running', text: '',
+      id: crypto.randomUUID(), startedAt, status: 'running', text: '',
     }
     const work: ActiveRun = { controller: new AbortController(), conversationId: conversation.id, answerId: pending.id, kind: 'reply' }
     activeRef.current = work
@@ -65,12 +62,18 @@ export function useConversations(core: CoreClient, userId: string) {
       const current = list.find(item => item.id === conversation.id) ?? conversation
       const turns = current.turns.some(item => item.id === turn.id)
         ? current.turns.map(item => item.id === turn.id ? { ...item, request: turn.request, answers: [...item.answers, pending] } : item)
-        : [...current.turns, { ...turn, answers: [pending] }]
+        : [...current.turns, { ...turn, createdAt, answers: [pending] }]
       return [
-        { ...current, updatedAt: pending.startedAt, turns },
+        { ...current, updatedAt: Math.max(current.updatedAt, pending.startedAt), turns },
         ...list.filter(item => item.id !== current.id),
       ]
     })
+    if (!conversation.turns.some(entry => entry.id === turn.id)) {
+      void history.save([
+        ...(!conversation.turns.length ? [roomRecord(userId, { ...conversation, updatedAt: createdAt })] : []),
+        questionRecord(userId, conversation.id, turn, createdAt),
+      ])
+    }
     void complete()
 
     async function complete() {
@@ -126,6 +129,7 @@ export function useConversations(core: CoreClient, userId: string) {
         answer = { ...pending, status: 'cancelled', text: redactSensitive(text) }
       }
       answer = { ...answer, elapsedSeconds: (performance.now() - started) / 1000 }
+      void history.save([answerRecord(userId, conversation.id, turn.id, answer)])
       setConversations(list => list.map(item => item.id === conversation.id ? {
         ...item,
         turns: item.turns.map(entry => entry.id === turn.id ? {
@@ -149,14 +153,15 @@ export function useConversations(core: CoreClient, userId: string) {
     try {
       const result = await core.searchNearby(query, radius, location?.payload, signal)
       if (signal.aborted) return
-      const nearbyRefresh = { result, usedRepresentativeRegion: representativeRegionUsed(result, location) }
+      const update = { result, usedRepresentativeRegion: representativeRegionUsed(result, location), locationWasSelected: location ? true as const : undefined }
+      const time = Date.now()
+      const id = crypto.randomUUID()
+      void history.save([nearbyRecord(userId, conversationId, turnId, answerId, id, time, update)])
       setConversations(list => list.map(conversation => conversation.id === conversationId ? {
         ...conversation,
         turns: conversation.turns.map(turn => turn.id === turnId ? {
           ...turn,
-          answers: turn.answers.map(answer => answer.id === answerId ? {
-            ...answer, nearbyRefresh, nearbyLocationWasSelected: location ? true : answer.nearbyLocationWasSelected,
-          } : answer),
+          answers: turn.answers.map(answer => answer.id === answerId ? latestNearby(answer, update, time, id) : answer),
         } : turn),
       } : conversation))
     } catch (error) {
@@ -169,5 +174,6 @@ export function useConversations(core: CoreClient, userId: string) {
     }
   }
 
-  return { conversations, active, streamText, storageError, nearbyError, run, expandNearby, stop: () => activeRef.current?.controller.abort() }
+  return { conversations, active, streamText, historyStatus: history.status, retryHistory: history.retry,
+    nearbyError, run, expandNearby, stop: () => activeRef.current?.controller.abort() }
 }

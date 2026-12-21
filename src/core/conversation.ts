@@ -1,7 +1,6 @@
 import type {
-  AnalysisRequest, AnalysisResult, ApiErrorDetail, ChatMessage, ChatOptions, ChatResponse, ChatResult, ClarificationSelection, NearbyResult,
+  AnalysisRequest, AnalysisResult, ApiErrorDetail, ChatMessage, ChatOptions, ChatResult, ClarificationSelection, NearbyResult,
 } from './types'
-import { safeErrorDetail } from './errors'
 
 export type ChatMode = 'chat' | 'analysis'
 export type View = ChatMode | 'search'
@@ -28,6 +27,8 @@ export interface Answer {
   usedRepresentativeRegion?: true
   nearbyLocationWasSelected?: true
   nearbyRefresh?: { result: NearbyResult; usedRepresentativeRegion?: true }
+  nearbyRefreshAt?: number
+  nearbyRefreshId?: string
 }
 
 export interface Turn {
@@ -35,6 +36,8 @@ export interface Turn {
   text: string
   request: TurnRequest
   answers: Answer[]
+  createdAt?: number
+  wasClarification?: true
 }
 
 export interface Conversation {
@@ -51,36 +54,10 @@ export function chatIsIncomplete(chat?: ChatResult) {
   return Boolean(chat && (chat.completion_status === 'incomplete' || chat.done_reason === 'repetition' || chat.done_reason === 'length'))
 }
 
-export function withoutPrivateChatFields(answer: Answer): Answer {
-  const chat: ChatResponse | undefined = answer.chat
-  if (!chat || !('repair_context_token' in chat || chat.diagnostics)) return answer
-  const savedChat = { ...chat }
-  delete savedChat.diagnostics
-  delete savedChat.repair_context_token
-  return { ...answer, chat: savedChat }
-}
-
 export function readConversations(key: string): Conversation[] {
   try {
     const value: Conversation[] = JSON.parse(localStorage.getItem(key) ?? '[]')
-    if (!Array.isArray(value)) return []
-    return value.map(conversation => ({
-      ...conversation,
-      turns: conversation.turns.map(turn => ({
-        ...turn,
-        answers: turn.answers.map(entry => {
-          const saved = withoutPrivateChatFields(entry)
-          const answer = saved.error || saved.analysis?.error ? {
-            ...saved,
-            error: saved.error ? safeErrorDetail(saved.error) : undefined,
-            analysis: saved.analysis?.error ? { ...saved.analysis, error: safeErrorDetail(saved.analysis.error) } : saved.analysis,
-          } : saved
-          if (answer.status === 'running') return { ...answer, status: 'cancelled' }
-          if (answer.status === 'done' && chatIsIncomplete(answer.chat)) return { ...answer, status: 'incomplete' }
-          return answer
-        }),
-      })),
-    }))
+    return Array.isArray(value) ? value : []
   } catch {
     return []
   }
@@ -91,10 +68,15 @@ export function previousMessages(turns: Turn[]): ChatMessage[] {
     if (turn.request.mode !== 'chat') return []
     const user = turn.request.messages.at(-1)
     const answer = turn.answers.findLast(candidate => candidate.status === 'done' && !chatIsIncomplete(candidate.chat) && candidate.text.trim())
-    if (!user || (turn.request.selection && !answer)) return []
+    if (!user || ((turn.request.selection || turn.wasClarification) && !answer)) return []
     if (!answer) return [user]
     return [user, { role: 'assistant', content: answer.text }]
   })
+}
+
+export function canRetryTurn(turn: Turn) {
+  return !turn.wasClarification || Boolean(turn.request.mode === 'chat'
+    ? turn.request.selection : turn.request.payload.clarification_answer)
 }
 
 const MIME_BY_EXTENSION: Record<string, string> = {

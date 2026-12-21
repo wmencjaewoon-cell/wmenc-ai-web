@@ -4,7 +4,7 @@ import { MAX_DESCRIPTION } from './core/client'
 import type { CoreClient } from './core/client'
 import { redactSensitive } from './core/errors'
 import {
-  ACCEPT_MEDIA, DEFAULT_CHAT_OPTIONS, matchAttachments, mediaError, normalizeMedia, previousMessages,
+  ACCEPT_MEDIA, DEFAULT_CHAT_OPTIONS, canRetryTurn, matchAttachments, mediaError, normalizeMedia, previousMessages,
 } from './core/conversation'
 import type { Answer, ChatMode, Conversation, Turn, TurnRequest, View } from './core/conversation'
 import type { ApiErrorDetail, ChatOptions, Clarification, ClarificationSelection, SearchLocationChoice, UserContext } from './core/types'
@@ -45,7 +45,7 @@ interface MediaRequest {
 export function Workspace({
   userId, core, context, theme, onTheme, view, setView, account, onSignOut, connection, fault, checking, onCheck,
 }: WorkspaceProps) {
-  const { conversations, active, streamText, storageError, nearbyError, run, expandNearby, stop } = useConversations(core, userId)
+  const { conversations, active, streamText, historyStatus, retryHistory, nearbyError, run, expandNearby, stop } = useConversations(core, userId)
   const [currentId, setCurrentId] = useState<string>()
   const [draft, setDraft] = useState('')
   const [files, setFiles] = useState<File[]>([])
@@ -167,7 +167,7 @@ export function Workspace({
   }
 
   function retry(turn: Turn) {
-    if (!current || active) return
+    if (!current || active || !canRetryTurn(turn)) return
     const request = refreshedRequest(current, turn)
     withFiles(request, files => run(current, { ...turn, request }, files, request.mode === 'chat' ? searchLocation : undefined))
     if (request.mode === 'chat') setSearchLocation(undefined)
@@ -206,13 +206,14 @@ export function Workspace({
 
   return <>
     <Shell view={view} theme={theme} onTheme={onTheme} connection={connection} account={account}
-      history={conversations} activeId={currentId} onHistory={openConversation} onNavigate={navigate}
+      history={conversations} historyStatus={historyStatus} onRetryHistory={retryHistory}
+      activeId={currentId} onHistory={openConversation} onNavigate={navigate}
       onNew={() => { setView('chat'); setCurrentId(undefined); clearDraft() }}
       onAccount={onSignOut} onDeveloper={() => setDeveloper({})} onNearby={() => setNearby(true)}
       composer={view !== 'search' && <Composer mode={view} value={draft} files={files} chatOptions={chatOptions} analysisOptions={analysisOptions}
         locationLabel={searchLocation?.label} onLocation={() => setSelectingLocation(true)}
         busy={Boolean(active)} runningHere={Boolean(active && active.conversationId === currentId)}
-        error={error || (storageError ? '이 브라우저에 최근 대화를 저장할 공간이 부족합니다.' : '')}
+        error={error}
         onValue={setDraft} onAttach={addFiles} onRemove={index => { setFiles(value => value.filter((_file, at) => at !== index)); setError('') }}
         onChatOptions={setChatOptions} onAnalysisOptions={setAnalysisOptions} onSend={send} onStop={stop} />}>
       {view === 'search' ? <SearchView key={search.id} core={core} initial={search.request} onResult={setSearchRun} />

@@ -14,10 +14,11 @@ export function ClarificationCard({ card, onSelect, disabled, selected }: {
   return <section className="clarification-card">
     <h3>추가 확인</h3>
     <p>{redactSensitive(card.question)}</p>
+    {card.archived && <p className="muted">확인 질문을 이어가려면 처음 질문을 다시 실행해 주세요.</p>}
     {card.photo_requested && <p className="muted">사진이 있으면 전문 A/S 분석에 첨부할 수 있습니다.</p>}
     <div className="choice-list">
       {card.options.map(option => <button key={option.id} type="button" className="choice-button"
-        disabled={disabled || !onSelect} aria-pressed={selected === option.id}
+        disabled={card.archived || disabled || !onSelect} aria-pressed={selected === option.id}
         onClick={() => onSelect?.(option.id, option.label)}>
         {redactSensitive(option.label)}<ChevronRight size={15} />
       </button>)}
@@ -115,6 +116,7 @@ export function SpecialistReport({ result, photoKey, onProduct, onNearby, ...cla
   result: AnalysisResult; photoKey: string; onProduct: (query: string) => void; onNearby: () => void
 }) {
   const { report, diagnostics, steps, tools, parts, images } = result
+  const presentation = result.presentation ?? diagnostics
   const urgent = result.status === 'emergency' || report?.risk_level === 'high'
   const placePhotos = photoPlacements(images, image => {
     const url = safeUrl(image.image_url, 'https:')
@@ -143,9 +145,9 @@ export function SpecialistReport({ result, photoKey, onProduct, onNearby, ...cla
         {report.reason && !(urgent && hasMarkdownText(report.stop_conditions.join(' '), report.reason)) && <p>{redactSensitive(report.reason)}</p>}
         <div className="report-facts">
           <div><span>위험도</span><strong className={report.risk_level === 'high' ? 'danger-text' : ''}>{RISK[report.risk_level]}</strong></div>
-          <div><span>진단 추정 난이도</span><strong>{DIFFICULTY[diagnostics.difficulty]}</strong></div>
+          {presentation && <div><span>진단 추정 난이도</span><strong>{DIFFICULTY[presentation.difficulty]}</strong></div>}
           <div><span>권장 조치</span><strong>{ACTION[report.recommended_action]}</strong></div>
-          <div><span>상세 안내 검증</span><strong>{MANUAL[diagnostics.manual_status]}</strong></div>
+          {presentation && <div><span>상세 안내 검증</span><strong>{MANUAL[presentation.manual_status]}</strong></div>}
         </div>
         {report.repairability !== 'unknown' && <p className="report-note">
           {report.repairability === 'repair_possible' ? '진단 결과 수리 가능' : '진단 결과 교체 가능'}

@@ -46,6 +46,8 @@ interface ShellProps {
   connection: Connection
   account?: AccountLabel
   history?: Conversation[]
+  historyStatus?: { loading: boolean; localError: boolean; remoteError: boolean }
+  onRetryHistory?: () => void
   activeId?: string
   onNavigate: (view: View) => void
   onNew: () => void
@@ -59,7 +61,7 @@ interface ShellProps {
 }
 
 export function Shell({
-  view, theme, connection, account, history = [], activeId, onNavigate, onNew, onHistory, onTheme,
+  view, theme, connection, account, history = [], historyStatus, onRetryHistory, activeId, onNavigate, onNew, onHistory, onTheme,
   onAccount, onDeveloper, onNearby, children, composer,
 }: ShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -102,8 +104,15 @@ export function Shell({
         </section>
         <section className="sidebar-history">
           <h2 className="sidebar-label flex items-center gap-2"><History size={14} /> 최근 대화</h2>
+          {historyStatus?.loading && !history.length && <p className="history-empty" role="status">대화를 불러오는 중입니다.</p>}
+          {(historyStatus?.localError || historyStatus?.remoteError) && <>
+            <p className="history-empty" role="status">{historyStatus.localError
+              ? '이 브라우저에 대화를 저장하지 못했습니다.'
+              : '서버와 대화를 동기화하지 못했습니다. 이 브라우저의 기록은 보관됩니다.'}</p>
+            <button type="button" className="sidebar-link" onClick={onRetryHistory}><History size={15} /> 동기화 다시 시도</button>
+          </>}
           {history.length === 0
-            ? <p className="history-empty">{account ? '아직 대화가 없습니다.' : '로그인하면 대화를 볼 수 있습니다.'}</p>
+            ? !historyStatus?.loading && !historyStatus?.remoteError && <p className="history-empty">{account ? '아직 대화가 없습니다.' : '로그인하면 대화를 볼 수 있습니다.'}</p>
             : <ul>{history.map(conversation => <li key={conversation.id}>
               <button type="button" className={`history-item ${activeId === conversation.id ? 'current' : ''}`}
                 title={redactSensitive(conversation.title)} aria-current={activeId === conversation.id ? 'page' : undefined}

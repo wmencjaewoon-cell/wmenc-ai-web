@@ -38,6 +38,7 @@ export interface Clarification {
   question: string
   options: { id: string; value: string; label: string }[]
   photo_requested?: boolean
+  archived?: true
 }
 
 export interface ApiErrorDetail {
@@ -463,13 +464,14 @@ export interface ModelAttempt {
 }
 
 export interface AnalysisResult {
-  test_id: string
+  test_id?: string
   mode: 'web_test'
   status: 'completed' | 'needs_more_info' | 'limited' | 'emergency' | 'failed'
   elapsed_seconds: number
   report: SpecialistReport | null
   clarification: Clarification | null
-  diagnostics: {
+  presentation?: { difficulty: Difficulty; manual_status: ManualStatus }
+  diagnostics?: {
     model: string
     model_assessment: string | null
     diagnosis_type: string

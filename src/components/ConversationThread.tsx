@@ -1,5 +1,6 @@
 import { AlertTriangle, Check, Copy, GitCompareArrows, LoaderCircle, Paperclip, RotateCcw, Terminal } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { canRetryTurn } from '../core/conversation'
 import type { Answer, Conversation, Turn } from '../core/conversation'
 import { redactSensitive, userErrorMessage } from '../core/errors'
 import type { ApiErrorDetail, Clarification, ClarificationSelection } from '../core/types'
@@ -51,7 +52,7 @@ export function ConversationThread({ conversation, ...actions }: ThreadActions &
   }}>
     <div className="page-width message-thread">
       {conversation.turns.map((turn, index) => {
-        const answer = turn.answers.at(-1)
+        const answer = turn.answers.findLast(item => item.status === 'running') ?? turn.answers.at(-1)
         return <article className="turn" key={turn.id}>
           <div className="user-message">
             <p>{redactSensitive(turn.text)}</p>
@@ -61,6 +62,11 @@ export function ConversationThread({ conversation, ...actions }: ThreadActions &
           </div>
           {answer && <Reply key={answer.id} answer={answer} turn={turn}
             selected={selected} isLast={index === conversation.turns.length - 1} recentSelectionId={recentSelectionId} {...actions} />}
+          {!answer && <div className="assistant-message">
+            <p className="inline-notice">이 질문의 답변 기록이 아직 없습니다.</p>
+            {canRetryTurn(turn) && <button type="button" className="text-button" disabled={actions.busy}
+              onClick={() => actions.onRetry(turn)}><RotateCcw size={15} />다시 질문하기</button>}
+          </div>}
         </article>
       })}
     </div>
@@ -80,7 +86,7 @@ function Reply({ answer, turn, busy, streamText, isLast, recentSelectionId, sele
   const choiceProps = {
     selected: chosen,
     disabled: busy || Boolean(chosen),
-    onSelect: card && (isLast || turn.request.mode === 'analysis' || card.id === recentSelectionId)
+    onSelect: card && !card.archived && (isLast || turn.request.mode === 'analysis' || card.id === recentSelectionId)
       ? (id: string, label: string) => onSelect(turn, card, { question_id: card.id, option_id: id }, label)
       : undefined,
   }
@@ -119,7 +125,7 @@ function Reply({ answer, turn, busy, streamText, isLast, recentSelectionId, sele
           {copied === 'copied' ? <Check size={15} /> : <Copy size={15} />}
           {copied === 'copied' ? '복사 완료' : copied === 'error' ? '복사 재시도' : '복사'}
         </button>}
-        <button type="button" className="text-button" onClick={() => onRetry(turn)} disabled={busy}><RotateCcw size={15} />다시 질문하기</button>
+        {canRetryTurn(turn) && <button type="button" className="text-button" onClick={() => onRetry(turn)} disabled={busy}><RotateCcw size={15} />다시 질문하기</button>}
         <button type="button" className="text-button" onClick={() => onDeveloper(turn)}>
           {turn.answers.length > 1 ? <><GitCompareArrows size={15} />{turn.answers.length}회 비교</> : <><Terminal size={15} />테스트 정보</>}
         </button>
