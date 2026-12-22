@@ -14,9 +14,9 @@ const NAV = [
   { id: 'analysis', title: '전문 A/S 분석', icon: Hammer },
   { id: 'search', title: '통합 검색', icon: Globe2 },
 ] as const
+const THREADS = { title: 'Threads 관리', icon: AtSign }
 const FUTURE = [
   { title: '입찰·낙찰 분석', icon: Landmark },
-  { title: 'Threads 관리', icon: AtSign },
   { title: '견적서 작성', icon: FileText },
   { title: '회사 전문 지식', icon: BookOpen },
 ]
@@ -45,6 +45,7 @@ interface ShellProps {
   theme: Theme
   connection: Connection
   account?: AccountLabel
+  threadsEnabled?: boolean
   history?: Conversation[]
   historyStatus?: { loading: boolean; localError: boolean; remoteError: boolean }
   onRetryHistory?: () => void
@@ -62,10 +63,10 @@ interface ShellProps {
 
 export function Shell({
   view, theme, connection, account, history = [], historyStatus, onRetryHistory, activeId, onNavigate, onNew, onHistory, onTheme,
-  onAccount, onDeveloper, onNearby, children, composer,
+  onAccount, onDeveloper, onNearby, children, composer, threadsEnabled,
 }: ShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false)
-  const nav = NAV.find(item => item.id === view) ?? NAV[0]
+  const nav = view === 'threads' && threadsEnabled ? THREADS : NAV.find(item => item.id === view) ?? NAV[0]
   const ViewIcon = nav.icon
   useEffect(() => {
     if (!mobileOpen) return
@@ -96,8 +97,13 @@ export function Shell({
             <Icon size={17} /><span>{title}</span>{view === id && <ChevronRight className="nav-arrow" size={14} />}
           </button>)}
         </nav>
-        <section aria-label="준비 중인 업무 도구">
+        <section aria-label="업무 도구">
           <h2 className="sidebar-label">업무 도구</h2>
+          {threadsEnabled && <button type="button" className={`sidebar-link ${view === 'threads' ? 'selected' : ''}`}
+            aria-current={view === 'threads' ? 'page' : undefined}
+            onClick={() => { onNavigate('threads'); setMobileOpen(false) }}>
+            <AtSign size={17} /><span>{THREADS.title}</span>{view === 'threads' && <ChevronRight className="nav-arrow" size={14} />}
+          </button>}
           {FUTURE.map(({ title, icon: Icon }) => <div className="sidebar-link future-link" key={title}>
             <Icon size={17} /><span>{title}</span><span className="coming">준비 중</span>
           </div>)}

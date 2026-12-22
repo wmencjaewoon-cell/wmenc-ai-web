@@ -3,7 +3,7 @@ import type {
 } from './types'
 
 export type ChatMode = 'chat' | 'analysis'
-export type View = ChatMode | 'search'
+export type View = ChatMode | 'search' | 'threads'
 
 export interface Attachment {
   name: string

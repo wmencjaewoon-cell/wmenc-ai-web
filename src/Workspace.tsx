@@ -1,5 +1,6 @@
 import { Paperclip } from 'lucide-react'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
+import { useMembership } from './threads/state'
 import { MAX_DESCRIPTION } from './core/client'
 import type { CoreClient } from './core/client'
 import { redactSensitive } from './core/errors'
@@ -20,6 +21,8 @@ import type { SearchRequest, SearchRun } from './components/SearchView'
 import { SearchLocationDialog } from './components/SearchLocationDialog'
 import { Dialog, Shell, Welcome } from './components/Shell'
 import type { AccountLabel, Connection, Theme } from './components/Shell'
+
+const ThreadsView = lazy(() => import('./threads/ThreadsView'))
 
 interface WorkspaceProps {
   userId: string
@@ -43,8 +46,10 @@ interface MediaRequest {
 }
 
 export function Workspace({
-  userId, core, context, theme, onTheme, view, setView, account, onSignOut, connection, fault, checking, onCheck,
+  userId, core, context, theme, onTheme, view: requestedView, setView, account, onSignOut, connection, fault, checking, onCheck,
 }: WorkspaceProps) {
+  const { member, recheck } = useMembership(core)
+  const view = requestedView === 'threads' && !member ? 'chat' : requestedView
   const { conversations, active, streamText, historyStatus, retryHistory, nearbyError, run, expandNearby, stop } = useConversations(core, userId)
   const [currentId, setCurrentId] = useState<string>()
   const [draft, setDraft] = useState('')
@@ -112,7 +117,7 @@ export function Workspace({
   }
 
   function send() {
-    if (active || view === 'search') return false
+    if (active || view === 'search' || view === 'threads') return false
     const content = draft.trim()
     const id = crypto.randomUUID()
     let request: TurnRequest
@@ -205,18 +210,20 @@ export function Workspace({
     : view !== 'search' ? (current ?? conversations[0])?.turns.at(-1) : undefined
 
   return <>
-    <Shell view={view} theme={theme} onTheme={onTheme} connection={connection} account={account}
+    <Shell view={view} theme={theme} onTheme={onTheme} connection={connection} account={account} threadsEnabled={Boolean(member)}
       history={conversations} historyStatus={historyStatus} onRetryHistory={retryHistory}
       activeId={currentId} onHistory={openConversation} onNavigate={navigate}
       onNew={() => { setView('chat'); setCurrentId(undefined); clearDraft() }}
       onAccount={onSignOut} onDeveloper={() => setDeveloper({})} onNearby={() => setNearby(true)}
-      composer={view !== 'search' && <Composer mode={view} value={draft} files={files} chatOptions={chatOptions} analysisOptions={analysisOptions}
+      composer={view !== 'threads' && view !== 'search' && <Composer mode={view} value={draft} files={files} chatOptions={chatOptions} analysisOptions={analysisOptions}
         locationLabel={searchLocation?.label} onLocation={() => setSelectingLocation(true)}
         busy={Boolean(active)} runningHere={Boolean(active && active.conversationId === currentId)}
         error={error}
         onValue={setDraft} onAttach={addFiles} onRemove={index => { setFiles(value => value.filter((_file, at) => at !== index)); setError('') }}
         onChatOptions={setChatOptions} onAnalysisOptions={setAnalysisOptions} onSend={send} onStop={stop} />}>
-      {view === 'search' ? <SearchView key={search.id} core={core} initial={search.request} onResult={setSearchRun} />
+      {view === 'threads' && member ? <Suspense fallback={<div className="loading-workspace">Threads 관리 불러오는 중…</div>}>
+        <ThreadsView key={member.account_id} member={member} core={core} recheck={recheck} />
+      </Suspense> : view === 'search' ? <SearchView key={search.id} core={core} initial={search.request} onResult={setSearchRun} />
         : current ? <ConversationThread key={current.id} conversation={current} busy={Boolean(active)}
           streamText={active?.conversationId === currentId ? streamText : ''} onRetry={retry}
           onDeveloper={turn => setDeveloper({ turnId: turn.id })} onSelect={answerChoice}
@@ -224,7 +231,7 @@ export function Workspace({
           onExpandNearby={enlargeRadius} expandingId={active?.kind === 'nearby' ? active.answerId : undefined} nearbyError={nearbyError} />
           : <div className="content-scroll welcome-scroll"><Welcome view={view} onPrompt={setDraft} onNavigate={navigate} /></div>}
     </Shell>
-    {developer && <DeveloperDialog connection={connection} fault={fault} checking={checking} onCheck={onCheck} turn={diagnosticTurn}
+    {developer && <DeveloperDialog connection={connection} fault={fault} checking={checking} onCheck={() => { onCheck(); recheck() }} turn={diagnosticTurn}
       search={view === 'search' ? searchRun : undefined} nearby={view === 'analysis' ? nearbyRun : undefined} onClose={() => setDeveloper(null)} />}
     {nearby && <NearbyDialog core={core} onClose={() => setNearby(false)} onRun={setNearbyRun} />}
     {radiusSearch ? <SearchLocationDialog core={core} context={context} forRadiusExpansion onClose={() => setRadiusSearch(undefined)}

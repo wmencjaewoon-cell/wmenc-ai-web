@@ -20,6 +20,7 @@ const BASE = '/api/v1/web'
 
 export class CoreError extends Error {
   detail: ApiErrorDetail
+  retryAt?: number
 
   constructor(code: string, status?: number, validationCodes?: string[]) {
     const detail = safeErrorDetail({ code, status, validationCodes })
@@ -128,7 +129,35 @@ export function createCoreClient(
     return data as Result
   }
 
+  let retryAt = 0
+  async function threads<T>(path: string, signal: AbortSignal, method = 'GET', body?: object): Promise<T> {
+    if (retryAt > Date.now()) {
+      const error = new CoreError('web_rate_limited', 429)
+      error.retryAt = retryAt
+      throw error
+    }
+    const response = await request('/threads/' + path, {
+      signal, method,
+      ...(body && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    })
+    const data = await readJson(response)
+    if (!response.ok) {
+      if (response.status === 401) rejectResponse(response, data, signal)
+      const error = fromResponse(response, data)
+      if (response.status === 429) {
+        const value = response.headers.get('Retry-After')
+        const until = value && /^\d+$/.test(value) ? Date.now() + Number(value) * 1000 : Date.parse(value ?? '')
+        retryAt = Math.max(retryAt, Number.isFinite(until) ? until : Date.now() + 10_000)
+        error.retryAt = retryAt
+      }
+      throw error
+    }
+    if (!data || typeof data !== 'object' || (path === 'me' && response.status !== 200)) throw invalidResponse()
+    return data as T
+  }
+
   return {
+    threads,
     async context(signal: AbortSignal) {
       const context = await json<UserContext>('/user/context', signal)
       if (context.user_id !== userId) throw invalidResponse()

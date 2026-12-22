@@ -43,8 +43,14 @@ app.use(
     selfHandleResponse: false,
 
     on: {
+      proxyRes: (response, req) => {
+        if (req.url.startsWith('/api/v1/web/threads/')) {
+          response.headers['cache-control'] = 'private, no-store';
+          response.headers['referrer-policy'] = 'no-referrer';
+        }
+      },
       error: (err, req, res) => {
-        console.error('Core API proxy error:', err.message);
+        console.error('Core API proxy error', err.code);
 
         if (!res.headersSent) {
           res.writeHead(502, {
