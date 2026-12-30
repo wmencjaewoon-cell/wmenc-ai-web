@@ -73,7 +73,6 @@ export function Workspace({
     setDraft('')
     setFiles([])
     setError('')
-    setSearchLocation(undefined)
     setRadiusSearch(undefined)
   }
 
@@ -175,7 +174,6 @@ export function Workspace({
     if (!current || active || !canRetryTurn(turn)) return
     const request = refreshedRequest(current, turn)
     withFiles(request, files => run(current, { ...turn, request }, files, request.mode === 'chat' ? searchLocation : undefined))
-    if (request.mode === 'chat') setSearchLocation(undefined)
   }
 
   function answerChoice(turn: Turn, card: Clarification, selection: ClarificationSelection, label: string) {
@@ -187,7 +185,6 @@ export function Workspace({
     withFiles(request, files => run(current, {
       id: crypto.randomUUID(), text: `${card.question}\n${label}`, request, answers: [],
     }, files, request.mode === 'chat' ? searchLocation : undefined))
-    if (request.mode === 'chat') setSearchLocation(undefined)
   }
 
   function enlargeRadius(turn: Turn, answer: Answer, radius: number) {

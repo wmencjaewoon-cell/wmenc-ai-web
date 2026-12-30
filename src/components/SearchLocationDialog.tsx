@@ -77,7 +77,7 @@ export function SearchLocationDialog({ core, context, onSelect, onClose, forRadi
 
   return <Dialog title="검색 위치" icon={<MapPin size={18} />} onClose={onClose}>
     <p className="dialog-intro">{forRadiusExpansion ? '더 넓은 반경으로 다시 검색할 기준 위치를 선택해 주세요.'
-      : '한 번의 검색 요청에만 적용합니다. 질문에 지역을 적으면 해당 지역이 우선하며, ‘우리 집’은 등록한 집, ‘내 주변’은 현재 위치를 사용합니다.'}</p>
+      : '새 대화에서도 선택한 위치가 채팅 요청에 함께 전송됩니다. 현재 위치는 선택 시점 기준입니다. 자동 선택으로 변경하거나 새로고침·로그아웃하면 해제됩니다. 질문에 지역을 적으면 해당 지역이 우선하며, ‘우리 집’은 등록한 집, ‘내 주변’은 현재 위치를 사용합니다.'}</p>
     <div className="location-choices">
       {!forRadiusExpansion && <button type="button" className="choice-button" onClick={() => onSelect(undefined)}>질문에 따라 자동 선택 <ChevronRight size={15} /></button>}
       <button type="button" className="choice-button" onClick={loadHomes} aria-expanded={showHomes}><Home size={16} />등록한 집 선택 <ChevronRight size={15} /></button>
